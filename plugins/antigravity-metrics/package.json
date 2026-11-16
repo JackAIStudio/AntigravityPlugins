@@ -1,0 +1,19 @@
+{
+  "name": "antigravity-metrics",
+  "version": "1.3.0",
+  "private": true,
+  "description": "Antigravity 桌面版单行上下文、缓存、输出速度与账户额度指标条",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "check": "node --check client.js && node --check daemon.mjs && node --check metrics.mjs && node --check quotas.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test metrics.test.mjs quotas.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "enable": "node manage.mjs enable",
+    "disable": "node manage.mjs disable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}

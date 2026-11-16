@@ -1,0 +1,29 @@
+# macOS
+.DS_Store
+._*
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tgz
+*.zip
+
+# Local configuration and runtime state
+.env
+.env.*
+!.env.example
+*.log
+logs/
+*.pid
+*.db
+*.db-shm
+*.db-wal
+
+# Scratch files and machine-specific verification snapshots
+work/
+outputs/
+verification.json
+*-verification.json
+SOURCE_MOVED.txt
