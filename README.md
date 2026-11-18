@@ -28,7 +28,7 @@ AntigravityPlugins/
 
 | 插件 | 作用 | 平台 | 版本 |
 | --- | --- | --- | --- |
-| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部单行显示上下文、缓存命中率、输出 token、响应速度和两组账户额度 | macOS，已验证 Antigravity App 2.32.1 | 1.3.0 |
+| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部单行显示上下文、缓存命中率、输出 token、会话生成均速和两组账户额度 | macOS，已验证 Antigravity App 2.32.1 | 1.4.0 |
 
 从集合根目录执行：
 

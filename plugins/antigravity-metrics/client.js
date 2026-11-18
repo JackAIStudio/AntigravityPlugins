@@ -1,12 +1,14 @@
 (() => {
   const KEY = '__antigravityContextMeterV1';
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
   let host, shadow, button, popover, currentId = '', payload = null, open = false, renderedSignature = '';
   const fmt = n => n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, '')}K` : Math.round(n).toLocaleString('en-US');
   const exact = n => n == null ? '—' : Math.round(n).toLocaleString('en-US');
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rate = n => Number.isFinite(n) ? `${n.toFixed(1)} tok/s` : '—';
+  const seconds = n => Number.isFinite(n) ? `${n.toFixed(2)} 秒` : '—';
   const icons = {
     context: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5 8 2ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>',
     cache: '<svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.5" rx="5" ry="2"/><path d="M3 3.5v9c0 1.1 2.2 2 5 2s5-.9 5-2v-9M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>',
@@ -101,8 +103,14 @@
       button.setAttribute('aria-label', label);
     } else {
       const severity = p.percent >= 90 ? 'critical' : p.percent >= 75 ? 'warn' : '';
-      button.innerHTML = `<span class="group ${severity}" title="上下文：已用 ${exact(p.used)} / 总量 ${exact(p.limit || null)} tokens"><span class="icon${p.error ? ' stale' : p.working ? ' busy' : ''}">${icons.context}</span><span class="num">${fmt(p.used)} / ${fmt(p.limit || null)}</span></span><span class="group" title="最近一次请求缓存命中率 ${cachePercent(p)}：缓存读取 ${exact(p.cache)} / 总输入 ${exact(p.actualInput)} tokens"><span class="icon">${icons.cache}</span><span class="num">${cachePercent(p)}</span></span><span class="group" title="本轮输出 ${exact(p.turnOutput)} tokens（包括思考）"><span class="icon">${icons.output}</span><span class="num">${fmt(p.turnOutput)}</span></span><span class="group" title="最近一次响应的平均速度；${p.speedFallback ? '包含' : '不含'}首字等待"><span class="icon">${icons.speed}</span><span class="num">${p.speed == null ? '—' : `${p.speed.toFixed(1)} tok/s`}</span></span>`;
-      button.setAttribute('aria-label', `上下文 ${exact(p.used)} / ${exact(p.limit || null)} tokens；缓存命中率 ${cachePercent(p)}；本轮输出 ${exact(p.turnOutput)} tokens；最近响应均速 ${p.speed == null ? '暂无数据' : p.speed.toFixed(1) + ' tokens 每秒'}。点击查看详情`);
+      const sampleLabel = p.speedSampleCount ? `${exact(p.speedSampleCount)} 次有效请求` : '暂无有效计时';
+      const speedTitle = ['会话生成均速', p.selectedModel || p.model, sampleLabel].filter(Boolean).join(' · ');
+      button.innerHTML = `
+        <span class="group ${severity}" title="上下文：已用 ${exact(p.used)} / 总量 ${exact(p.limit || null)} tokens"><span class="icon${p.error ? ' stale' : p.working ? ' busy' : ''}">${icons.context}</span><span class="num">${fmt(p.used)} / ${fmt(p.limit || null)}</span></span>
+        <span class="group" title="最近一次请求缓存命中率 ${cachePercent(p)}：缓存读取 ${exact(p.cache)} / 总输入 ${exact(p.actualInput)} tokens"><span class="icon">${icons.cache}</span><span class="num">${cachePercent(p)}</span></span>
+        <span class="group" title="本轮输出 ${exact(p.turnOutput)} tokens（包括思考）"><span class="icon">${icons.output}</span><span class="num">${fmt(p.turnOutput)}</span></span>
+        <span class="group" title="${esc(speedTitle)}"><span class="icon">${icons.speed}</span><span class="num">${rate(p.speed)}</span></span>`;
+      button.setAttribute('aria-label', `上下文 ${exact(p.used)} / ${exact(p.limit || null)} tokens。缓存命中率 ${cachePercent(p)}。本轮输出 ${exact(p.turnOutput)} tokens。会话生成均速 ${p.speed == null ? '暂无有效计时' : p.speed.toFixed(1) + ' tokens 每秒'}。点击查看详情`);
     }
     const main = button.innerHTML;
     button.innerHTML = `<span class="summary">${main}</span>${quotaInline()}<span class="chevron" aria-hidden="true">⌃</span>`;
@@ -116,15 +124,41 @@
       position();
       return;
     }
-    popover.innerHTML = `<div class="heading">当前会话 <button class="close" aria-label="关闭 Token 统计">×</button></div><div class="model">${esc(p.model)}${p.working ? ' · 执行中' : ''}</div>${row('上下文占用', `${exact(p.used)} / ${exact(p.limit || null)} tokens`)}${row('窗口使用率', p.percent == null ? '上限待确认' : `${p.percent.toFixed(1)}%`)}${row('最近请求实际输入', `${exact(p.actualInput)} tokens`)}${row('其中缓存读取', `${exact(p.cache)} tokens`)}<div class="section">${row('本轮总输出', `${exact(p.turnOutput)} tokens`)}${row('思考 / 响应与工具', `${exact(p.turnThinking)} / ${exact(p.turnResponse)}`)}${row('本轮模型请求', `${p.turnRequestCount} 次`)}</div><div class="section">${row(p.speedKind || '响应均速', p.speed == null ? '暂无有效计时' : `${p.speed.toFixed(1)} tok/s`)}${row('最近首字等待', `${p.ttft.toFixed(2)} 秒`)}${row('最近流式输出耗时', `${p.stream.toFixed(2)} 秒`)}${row('最近一次总输出', `${exact(p.latestOutput)} tokens`)}</div><div class="section">${row('会话累计输出', `${exact(p.sessionOutput)} tokens`)}${row('会话模型请求', `${p.requestCount} 次`)}</div><p class="note">上下文使用平台最近请求的估算，包含系统与工具开销。生成过程中按请求更新；本轮输出包括思考。速度为最近一次响应的平均速度${p.speedFallback ? '，本次数据含等待时间' : '，不含首字等待'}，并非瞬时速度。${p.modelChanged ? ' 模型已切换，当前用量仍来自上一次请求。' : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p><p class="note">本机只读 · ${new Date(p.updatedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false })} 更新</p>`;
-    popover.innerHTML = `${quotaDetails()}<div class="section">${popover.innerHTML}</div>`;
+    popover.innerHTML = `${quotaDetails()}
+      <div class="section">
+        <div class="heading">当前会话</div>
+        <div class="model">${esc(p.selectedModel || p.model)}${p.working ? ' · 执行中' : ''}</div>
+        ${row('上下文占用', `${exact(p.used)} / ${exact(p.limit || null)} tokens`)}
+        ${row('窗口使用率', p.percent == null ? '上限待确认' : `${p.percent.toFixed(1)}%`)}
+        ${row('最近请求实际输入', `${exact(p.actualInput)} tokens`)}
+        ${row('其中缓存读取', `${exact(p.cache)} tokens`)}
+        <div class="section">
+          ${row('本轮总输出', `${exact(p.turnOutput)} tokens`)}
+          ${row('思考 / 响应与工具', `${exact(p.turnThinking)} / ${exact(p.turnResponse)}`)}
+          ${row('本轮模型请求', `${p.turnRequestCount} 次`)}
+        </div>
+        <div class="section">
+          ${row('会话生成均速', rate(p.speed))}
+          ${row('有效样本数', `${exact(p.speedSampleCount)} 次`)}
+          ${row('最近一次生成速度', rate(p.latestSpeed))}
+          ${row('最近首 token 等待', seconds(p.ttft))}
+          ${row('最近流式输出耗时', seconds(p.stream))}
+          ${row('最近一次总输出', p.latestOutput == null ? '—' : `${exact(p.latestOutput)} tokens`)}
+        </div>
+        <div class="section">
+          ${row('会话累计输出', `${exact(p.sessionOutput)} tokens`)}
+          ${row('会话模型请求', `${p.requestCount} 次`)}
+        </div>
+        <p class="note">均速按当前模型和思考档位的总输出（含思考）与流式耗时计算。计时过短或缺失的请求跳过，首 token 等待单独显示。</p>
+        <p class="note">上下文使用平台最近请求的估算，包含系统与工具开销。${p.modelChanged ? ` 上下文用量与缓存来自 ${esc(p.model)} 的最近请求。` : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p>
+        <p class="note">本机只读 · ${new Date(p.updatedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false })} 更新</p>
+      </div>`;
     const contextRows = popover.querySelector('.section');
     const cacheRow = document.createElement('div');
     cacheRow.innerHTML = row('缓存命中率（最近请求）', cachePercent(p));
     cacheRow.title = '缓存读取 ÷（新增输入 + 缓存读取），按输入 token 占比计算；没有输入数据时显示 —。';
     const cacheReadRow = [...contextRows.querySelectorAll('.row')].find(el => el.firstElementChild?.textContent === '其中缓存读取');
     cacheReadRow?.after(cacheRow);
-    popover.querySelector('.section .close')?.remove();
     popover.querySelectorAll('.close').forEach(close => close.addEventListener('click', () => { open = false; render(); button.focus(); }));
     position();
   }

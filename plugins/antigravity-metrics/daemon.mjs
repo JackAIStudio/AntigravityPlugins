@@ -89,7 +89,11 @@ async function update(session, hub) {
     if (!view) { await session.send('Runtime.evaluate', { expression: source }); return; }
     let p;
     try { p = { ...collector.read(view.cid, view.selectedModel, catalog), cid: view.cid, working: view.working, updatedAt: Date.now() }; }
-    catch { p = { ...(session.lastPayload?.cid === view.cid ? session.lastPayload : {}), cid: view.cid, error: true, updatedAt: Date.now() }; }
+    catch {
+      const last = session.lastPayload;
+      const sameScope = last && last.cid === view.cid && last.selectedModel === view.selectedModel;
+      p = { ...(sameScope ? last : {}), cid: view.cid, error: true, updatedAt: Date.now() };
+    }
     p.quotas = quotas.read(hub);
     session.lastPayload = p;
     await session.send('Runtime.evaluate', { expression: `window.__antigravityContextMeterV1?.update(${JSON.stringify(p)})` });
@@ -133,6 +137,6 @@ async function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity context meter 1.3.0 started; local read-only collection with cache hit rate and account quotas');
+log('Antigravity context meter 1.4.0 started with session generation speed');
 const timer = setInterval(tick, 1200);
 await tick();
