@@ -32,7 +32,7 @@ if (process.platform !== 'darwin') throw new Error('This installer is for macOS.
 if (command === 'install') {
   fs.mkdirSync(target,{recursive:true}); fs.mkdirSync(path.dirname(plist),{recursive:true}); fs.mkdirSync(logs,{recursive:true});
   launch('bootout',`${domain}/${label}`);
-  if (source !== target) for (const file of ['client.js','daemon.mjs','metrics.mjs','quotas.mjs','manage.mjs','README.txt']) fs.copyFileSync(path.join(source,file),path.join(target,file));
+  if (source !== target) for (const file of ['client.js','daemon.mjs','proto.mjs','metrics.mjs','tasks.mjs','quotas.mjs','manage.mjs','README.txt']) fs.copyFileSync(path.join(source,file),path.join(target,file));
   fs.writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${label}</string>\n<key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>--disable-warning=ExperimentalWarning</string><string>${xml(path.join(target,'daemon.mjs'))}</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>\n<key>StandardOutPath</key><string>${xml(path.join(logs,'meter.log'))}</string><key>StandardErrorPath</key><string>${xml(path.join(logs,'error.log'))}</string>\n<key>WorkingDirectory</key><string>${xml(target)}</string>\n</dict></plist>\n`,{mode:0o644});
   await bootstrap();
   console.log(`已安装并启动。位置：${target}`);

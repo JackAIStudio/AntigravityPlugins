@@ -161,6 +161,6 @@ async function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity context meter 1.5.1 started with session work time');
+log('Antigravity context meter 1.6.1 started with session work time and background tasks');
 const timer = setInterval(tick, 1200);
 await tick();

@@ -1,37 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fields, readVarint } from './proto.mjs';
+import { readBackgroundTasks, summarizeBackgroundTasks } from './tasks.mjs';
 
-export function readVarint(bytes, cursor) {
-  let n = 0n;
-  for (let shift = 0n; shift <= 63n; shift += 7n) {
-    if (cursor.i >= bytes.length) throw new Error('Truncated protobuf');
-    const b = bytes[cursor.i++];
-    n |= BigInt(b & 127) << shift;
-    if (!(b & 128)) return n;
-  }
-  throw new Error('Invalid protobuf varint');
-}
-
-// Views only: large prompts are skipped, never decoded or retained.
-export function fields(bytes = new Uint8Array()) {
-  const out = new Map();
-  const c = { i: 0 };
-  while (c.i < bytes.length) {
-    const tag = Number(readVarint(bytes, c));
-    const field = tag >>> 3, wire = tag & 7;
-    let value;
-    if (wire === 0) value = readVarint(bytes, c);
-    else if (wire === 2 || wire === 1 || wire === 5) {
-      const size = wire === 2 ? Number(readVarint(bytes, c)) : wire === 1 ? 8 : 4;
-      if (!Number.isSafeInteger(size) || size < 0 || c.i + size > bytes.length) throw new Error('Invalid protobuf length');
-      value = bytes.subarray(c.i, c.i + size); c.i += size;
-    } else throw new Error('Unsupported protobuf wire type');
-    const previous = out.get(field);
-    if (previous) previous.push(value); else out.set(field, [value]);
-  }
-  return out;
-}
+export { fields, readVarint };
 
 const first = (f, k) => f.get(k)?.[0];
 const sub = (f, k) => fields(first(f, k) instanceof Uint8Array ? first(f, k) : undefined);
@@ -183,9 +156,9 @@ export function summarize(records, { lastUser = -1, selectedModel = '', catalog 
 export class Collector {
   constructor(root) { this.root = root; this.cache = new Map(); }
   read(cid, selectedModel, catalog, { working = false, now = Date.now() } = {}) {
-    if (!/^[0-9a-f-]{36}$/i.test(cid)) return { hasData: false, limit: 0 };
+    if (!/^[0-9a-f-]{36}$/i.test(cid)) return { hasData: false, limit: 0, backgroundTasks: summarizeBackgroundTasks([], now) };
     const file = path.join(this.root, `${cid}.db`);
-    if (!fs.existsSync(file)) return { hasData: false, limit: 0 };
+    if (!fs.existsSync(file)) return { hasData: false, limit: 0, backgroundTasks: summarizeBackgroundTasks([], now) };
     const sig = [file, `${file}-wal`].map(p => { try { const s = fs.statSync(p); return `${s.size}:${s.mtimeMs}`; } catch { return ''; } }).join('|');
     let cached = this.cache.get(cid);
     if (!cached || cached.sig !== sig) {
@@ -200,7 +173,9 @@ export class Collector {
         const iterator = reset ? q.iterate() : q.iterate(cached.last);
         for (const row of iterator) records.push(parseRecord(row));
         const timing = readWorkTiming(db, user.last);
-        cached = { records, timing, count: meta.n, last: meta.last, lastUser: user.last, sig, updatedAt: now };
+        let rawTasks = [];
+        try { rawTasks = readBackgroundTasks(db); } catch {}
+        cached = { records, timing, rawTasks, count: meta.n, last: meta.last, lastUser: user.last, sig, updatedAt: now };
         this.cache.delete(cid); this.cache.set(cid, cached);
         while (this.cache.size > 6) this.cache.delete(this.cache.keys().next().value);
       } finally { db.close(); }
@@ -209,6 +184,11 @@ export class Collector {
     const elapsed = working && runningSince !== null && runningSince <= now
       ? workSeconds([...intervals, [runningSince, now]])
       : seconds;
-    return { ...summarize(cached.records, { lastUser: cached.lastUser, selectedModel, catalog }), workSeconds: elapsed, observedAt: cached.updatedAt };
+    return {
+      ...summarize(cached.records, { lastUser: cached.lastUser, selectedModel, catalog }),
+      workSeconds: elapsed,
+      backgroundTasks: summarizeBackgroundTasks(cached.rawTasks, now),
+      observedAt: cached.updatedAt,
+    };
   }
 }

@@ -1,15 +1,15 @@
 {
   "name": "antigravity-metrics",
-  "version": "1.5.1",
+  "version": "1.6.1",
   "private": true,
-  "description": "Antigravity 桌面版单行上下文、缓存、会话工作时长、输出速度与账户额度指标条",
+  "description": "Antigravity 桌面版单行上下文、缓存、会话工作时长、输出速度、账户额度与后台任务状态指标条",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "node --check client.js && node --check daemon.mjs && node --check metrics.mjs && node --check quotas.mjs && node --check manage.mjs",
-    "test": "node --disable-warning=ExperimentalWarning --test metrics.test.mjs quotas.test.mjs",
+    "check": "node --check client.js && node --check daemon.mjs && node --check proto.mjs && node --check metrics.mjs && node --check tasks.mjs && node --check quotas.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test metrics.test.mjs tasks.test.mjs quotas.test.mjs",
     "install:local": "node manage.mjs install",
     "status": "node manage.mjs status",
     "enable": "node manage.mjs enable",

@@ -17,10 +17,13 @@ AntigravityPlugins/
         ├── package.json
         ├── client.js
         ├── daemon.mjs
+        ├── proto.mjs
         ├── metrics.mjs
+        ├── tasks.mjs
         ├── quotas.mjs
         ├── manage.mjs
         ├── metrics.test.mjs
+        ├── tasks.test.mjs
         ├── quotas.test.mjs
         └── README.txt
     └── antigravity-fork/          # 独立安装的会话复制与分叉插件
@@ -30,7 +33,7 @@ AntigravityPlugins/
 
 | 插件 | 作用 | 平台 | 版本 |
 | --- | --- | --- | --- |
-| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文、缓存命中率、Agent 会话工作时长、生成均速和账户额度 | macOS，已验证 Antigravity App 2.32.2、2.33.0 | 1.5.1 |
+| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文、缓存命中率、Agent 会话工作时长、生成均速、账户额度与后台任务状态 | macOS，已验证 Antigravity App 2.32.2、2.33.0 | 1.6.1 |
 | [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉，并返回原会话 | macOS，适配 Antigravity App 2.32.x、2.33.x | 1.0.2 |
 
 安装插件后，在 Finder 双击 [open-antigravity.command](open-antigravity.command) 打开客户端。它为当前 Antigravity 进程开启仅本机可用的调试连接。应用升级后的自动重启可能丢掉启动参数。如果插件消失，退出 Antigravity 后再用启动器打开。
