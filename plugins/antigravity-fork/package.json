@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-fork",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "description": "为 Antigravity 桌面版添加复制会话和按回复分叉入口",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check connection.mjs && node --check messages.mjs && node --check fork.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}

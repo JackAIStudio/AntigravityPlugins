@@ -44,6 +44,81 @@ const duration = (f, k) => {
   return Number.isSafeInteger(seconds) && nanos < 1e9 ? seconds + nanos / 1e9 : null;
 };
 
+const USER_INPUT = 14;
+const PLANNER_RESPONSE = 15;
+const RUNNING = 2;
+const GENERATING = 8;
+const WAITING = 9;
+const TERMINAL_STATUSES = new Set([3, 6, 7, 12]); // Done, canceled, error, interrupted.
+
+function timestamp(f, k) {
+  const time = sub(f, k);
+  const seconds = number(time, 1), nanos = number(time, 2);
+  if (seconds <= 0 || seconds > 253402300799 || nanos >= 1e9) return null;
+  return seconds * 1000 + nanos / 1e6;
+}
+
+function workStep(row) {
+  const metadata = fields(row.metadata);
+  const isModel = row.step_type === PLANNER_RESPONSE;
+  if (!isModel && !metadata.has(4)) return null; // tool_call
+
+  // created_at precedes the model's first token. Tools have their own started_at.
+  const start = timestamp(metadata, isModel ? 1 : 32);
+  let end = timestamp(metadata, 8) ?? (isModel ? timestamp(metadata, 7) : null);
+  if (start === null || (end !== null && end < start)) return null;
+
+  const intervals = [];
+  let runningSince = start;
+  for (const value of sub(metadata, 26).get(1) || []) {
+    const transition = fields(value);
+    const at = timestamp(transition, 2);
+    if (at === null || at < start || (end !== null && at > end)) continue;
+    const status = number(transition, 1);
+    if (status === WAITING) {
+      if (runningSince !== null && at >= runningSince) intervals.push([runningSince, at]);
+      runningSince = null;
+    } else if (status === RUNNING || status === GENERATING) {
+      runningSince ??= at;
+    } else if (TERMINAL_STATUSES.has(status)) {
+      end ??= at;
+      break;
+    }
+  }
+  if (end !== null && runningSince !== null && end >= runningSince) intervals.push([runningSince, end]);
+  const active = end === null && (row.status === RUNNING || (isModel && row.status === GENERATING));
+  return { intervals, runningSince: active ? runningSince : null };
+}
+
+function workSeconds(intervals) {
+  if (!intervals.length) return null;
+  let elapsed = 0, coveredUntil = -Infinity;
+  for (const [start, end] of intervals.toSorted((a, b) => a[0] - b[0])) {
+    elapsed += Math.max(0, end - Math.max(start, coveredUntil));
+    coveredUntil = Math.max(coveredUntil, end);
+  }
+  return elapsed / 1000;
+}
+
+function readWorkTiming(db, lastUser) {
+  const intervals = [];
+  let runningSince = null;
+  const schema = db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('steps') WHERE name IN ('status', 'metadata')").get();
+  if (schema.n < 2) return { intervals, runningSince, seconds: null };
+  const rows = db.prepare(`SELECT idx, step_type, status, metadata FROM steps
+    WHERE step_type <> ? AND status NOT IN (4, 5) AND metadata IS NOT NULL`).iterate(USER_INPUT);
+  for (const row of rows) {
+    let step;
+    try { step = workStep(row); } catch { continue; } // Leave token statistics available if a timing record is unreadable.
+    if (!step) continue;
+    intervals.push(...step.intervals);
+    if (row.idx > lastUser && step.runningSince !== null) {
+      runningSince = Math.min(runningSince ?? Infinity, step.runningSince);
+    }
+  }
+  return { intervals, runningSince, seconds: workSeconds(intervals) };
+}
+
 export function parseRecord(row) {
   const top = fields(row.data), chat = sub(top, 1), usage = sub(chat, 4);
   const start = sub(chat, 9), context = sub(start, 10);
@@ -107,7 +182,7 @@ export function summarize(records, { lastUser = -1, selectedModel = '', catalog 
 
 export class Collector {
   constructor(root) { this.root = root; this.cache = new Map(); }
-  read(cid, selectedModel, catalog) {
+  read(cid, selectedModel, catalog, { working = false, now = Date.now() } = {}) {
     if (!/^[0-9a-f-]{36}$/i.test(cid)) return { hasData: false, limit: 0 };
     const file = path.join(this.root, `${cid}.db`);
     if (!fs.existsSync(file)) return { hasData: false, limit: 0 };
@@ -116,18 +191,24 @@ export class Collector {
     if (!cached || cached.sig !== sig) {
       const db = new DatabaseSync(file, { readOnly: true, timeout: 80 });
       try {
+        db.exec('BEGIN');
         const meta = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(idx), -1) AS last FROM gen_metadata').get();
-        const user = db.prepare('SELECT COALESCE(MAX(idx), -1) AS last FROM steps WHERE step_type=14').get();
+        const user = db.prepare('SELECT COALESCE(MAX(idx), -1) AS last FROM steps WHERE step_type=?').get(USER_INPUT);
         const reset = !cached || meta.n < cached.count || meta.last < cached.last || user.last < cached.lastUser;
         const records = reset ? [] : cached.records.filter(r => r.idx < cached.last);
         const q = reset ? db.prepare('SELECT idx,data FROM gen_metadata ORDER BY idx') : db.prepare('SELECT idx,data FROM gen_metadata WHERE idx>=? ORDER BY idx');
         const iterator = reset ? q.iterate() : q.iterate(cached.last);
         for (const row of iterator) records.push(parseRecord(row));
-        cached = { records, count: meta.n, last: meta.last, lastUser: user.last, sig, updatedAt: Date.now() };
+        const timing = readWorkTiming(db, user.last);
+        cached = { records, timing, count: meta.n, last: meta.last, lastUser: user.last, sig, updatedAt: now };
         this.cache.delete(cid); this.cache.set(cid, cached);
         while (this.cache.size > 6) this.cache.delete(this.cache.keys().next().value);
       } finally { db.close(); }
     }
-    return { ...summarize(cached.records, { lastUser: cached.lastUser, selectedModel, catalog }), observedAt: cached.updatedAt };
+    const { intervals, runningSince, seconds } = cached.timing;
+    const elapsed = working && runningSince !== null && runningSince <= now
+      ? workSeconds([...intervals, [runningSince, now]])
+      : seconds;
+    return { ...summarize(cached.records, { lastUser: cached.lastUser, selectedModel, catalog }), workSeconds: elapsed, observedAt: cached.updatedAt };
   }
 }

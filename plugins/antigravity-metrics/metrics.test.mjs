@@ -109,6 +109,7 @@ test('collector follows updates, new turns, Undo and a different conversation', 
   const initial = collector.read(cid,'',[]);
   assert.equal(initial.turnOutput,839);
   assert.equal(initial.speedSampleCount,1);
+  assert.equal(initial.workSeconds,null);
   db.prepare('INSERT INTO gen_metadata VALUES(?,?)').run(1,sample({used:60000,output:1000,step:30}));
   const next = collector.read(cid,'',[]);
   assert.equal(next.turnOutput,1839);
@@ -124,4 +125,55 @@ test('collector follows updates, new turns, Undo and a different conversation', 
   assert.equal(afterUndo.speedSampleCount,1);
   assert.equal(collector.read('22222222-2222-2222-2222-222222222222','',[]).hasData,false);
   db.close(); fs.rmSync(dir,{recursive:true});
+});
+
+const workEpoch = 1_700_000_000;
+const timeAt = offset => message([[1, workEpoch + offset]]);
+function stepTiming({ created, started, completed, finished, tool = false, transitions = [] }) {
+  return message([
+    [1, timeAt(created)],
+    ...(tool ? [[4, Buffer.alloc(0)]] : []),
+    ...(started === undefined ? [] : [[32, timeAt(started)]]),
+    ...(completed === undefined ? [] : [[8, timeAt(completed)]]),
+    ...(finished === undefined ? [] : [[7, timeAt(finished)]]),
+    [26, message(transitions.map(([status, at]) => [1, message([[1, status], [2, timeAt(at)]])]))],
+  ]);
+}
+
+test('work time merges model and tool execution, follows live steps and excludes pauses', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-work-time-test-'));
+  const cid = '11111111-1111-1111-1111-111111111111';
+  const db = new DatabaseSync(path.join(dir, `${cid}.db`));
+  try {
+    db.exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);`);
+    const put = db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)');
+    put.run(0, 14, 3, stepTiming({ created: 0 }));
+    put.run(1, 15, 3, stepTiming({ created: 1, finished: 10 }));
+    put.run(2, 132, 3, stepTiming({ tool: true, created: 0, started: 8, completed: 14 }));
+    put.run(3, 132, 3, stepTiming({ tool: true, created: 7, started: 9, completed: 12 }));
+    put.run(4, 23, 3, stepTiming({ created: 14, started: 14, completed: 99 }));
+    put.run(5, 132, 2, stepTiming({ tool: true, created: 15, started: 15 }));
+    put.run(6, 14, 3, stepTiming({ created: 100 }));
+    put.run(7, 15, 8, stepTiming({ created: 101 }));
+    put.run(8, 132, 2, stepTiming({ tool: true, created: 102, started: 103 }));
+
+    const collector = new Collector(dir);
+    assert.equal(collector.read(cid, '', []).workSeconds, 13);
+    const live = collector.read(cid, 'Another model', [], { working: true, now: (workEpoch + 106) * 1000 });
+    assert.equal(live.hasData, false); // Timing can arrive before the first generation record.
+    assert.equal(live.workSeconds, 18);
+
+    put.run(7, 15, 3, stepTiming({ created: 101, completed: 108 }));
+    put.run(8, 132, 9, stepTiming({ tool: true, created: 102, started: 103, transitions: [[9, 106]] }));
+    assert.equal(collector.read(cid, '', [], { working: true, now: (workEpoch + 120) * 1000 }).workSeconds, 20);
+
+    put.run(8, 132, 6, stepTiming({ tool: true, created: 102, started: 103, transitions: [[9, 106], [2, 130], [6, 133]] }));
+    assert.equal(collector.read(cid, '', []).workSeconds, 23);
+    db.exec('DELETE FROM steps WHERE idx >= 6');
+    assert.equal(collector.read(cid, '', []).workSeconds, 13);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true });
+  }
 });

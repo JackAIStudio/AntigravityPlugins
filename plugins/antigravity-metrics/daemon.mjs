@@ -9,6 +9,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const home = os.homedir();
 const dataRoot = path.join(home, '.gemini/antigravity');
 const support = path.join(home, 'Library/Application Support/Antigravity');
+const preferenceFile = path.join(home, 'Library/Application Support/Antigravity Metrics/preferences.json');
 const source = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
 const collector = new Collector(path.join(dataRoot, 'conversations'));
 const sessions = new Map();
@@ -23,6 +24,27 @@ const quotas = new QuotaCache(async hub => {
   if (!r.ok) { const error = new Error(`Quota HTTP ${r.status}`); error.status = r.status; throw error; }
   return r.json();
 });
+
+function readQuotaVisibility() {
+  try { return JSON.parse(fs.readFileSync(preferenceFile, 'utf8'))?.showClaudeGptQuota !== false; }
+  catch { return true; }
+}
+let showClaudeGptQuota = readQuotaVisibility();
+let preferenceError = false;
+function saveQuotaVisibility(value) {
+  if (typeof value !== 'boolean' || value === showClaudeGptQuota) return;
+  const temporary = `${preferenceFile}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(preferenceFile), { recursive: true });
+    fs.writeFileSync(temporary, `${JSON.stringify({ showClaudeGptQuota: value })}\n`, { mode: 0o600 });
+    fs.renameSync(temporary, preferenceFile);
+    showClaudeGptQuota = value;
+    preferenceError = false;
+  } catch {
+    if (!preferenceError) log('Could not save the Claude/GPT quota display preference');
+    preferenceError = true;
+  }
+}
 
 function hubs() {
   const dir = path.join(dataRoot, 'daemon');
@@ -87,14 +109,16 @@ async function update(session, hub) {
     const state = await session.send('Runtime.evaluate', { expression: 'window.__antigravityContextMeterV1?.inspect()', returnByValue: true });
     const view = state.result?.value;
     if (!view) { await session.send('Runtime.evaluate', { expression: source }); return; }
+    saveQuotaVisibility(view.quotaVisibilityChange);
+    const now = Date.now();
     let p;
-    try { p = { ...collector.read(view.cid, view.selectedModel, catalog), cid: view.cid, working: view.working, updatedAt: Date.now() }; }
+    try { p = collector.read(view.cid, view.selectedModel, catalog, { working: view.working, now }); }
     catch {
       const last = session.lastPayload;
       const sameScope = last && last.cid === view.cid && last.selectedModel === view.selectedModel;
-      p = { ...(sameScope ? last : {}), cid: view.cid, error: true, updatedAt: Date.now() };
+      p = { ...(sameScope ? last : {}), error: true };
     }
-    p.quotas = quotas.read(hub);
+    p = { ...p, cid: view.cid, working: view.working, updatedAt: now, quotas: quotas.read(hub), showClaudeGptQuota, preferenceError };
     session.lastPayload = p;
     await session.send('Runtime.evaluate', { expression: `window.__antigravityContextMeterV1?.update(${JSON.stringify(p)})` });
   } catch {} finally { session.busy = false; }
@@ -137,6 +161,6 @@ async function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity context meter 1.4.0 started with session generation speed');
+log('Antigravity context meter 1.5.1 started with session work time');
 const timer = setInterval(tick, 1200);
 await tick();

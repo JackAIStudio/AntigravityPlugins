@@ -48,4 +48,7 @@ if (command === 'install') {
 } else if(command==='status') {
   const r=launch('print',`${domain}/${label}`);
   console.log(r.status===0?r.stdout.split('\n').filter(l=>/state =|pid =|program =|last exit/.test(l)).join('\n'):'未运行');
+  if (!fs.existsSync(path.join(home, 'Library/Application Support/Antigravity/DevToolsActivePort'))) {
+    console.log('尚未检测到 Antigravity 本机调试端口。请通过仓库的启动器打开客户端。');
+  }
 } else throw new Error('使用 install / status / disable / enable / uninstall');
