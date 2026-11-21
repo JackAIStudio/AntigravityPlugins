@@ -57,6 +57,11 @@ export class ForkService {
     if (op.newId) return this.result(op);
     return { error: op.state === 'failed' ? op.message : '连接已恢复，上次创建结果尚未确认。请先检查会话列表，此操作不会自动重试。' };
   }
+  checkSource(id, requireIdle) {
+    return typeof this.reader.assertForkable === 'function'
+      ? this.reader.assertForkable(id, { requireIdle })
+      : this.reader.assertIdle(id);
+  }
   nativeFork(hub, sourceId, index) {
     return this.call(hub, 'ForkConversation', { sourceCascadeId: sourceId, forkAtStepIndex: index, targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE' });
   }
@@ -66,7 +71,7 @@ export class ForkService {
     } catch (error) {
       if (error.reason !== 'subagents') throw error;
     }
-    this.reader.assertIdle(op.sourceId);
+    this.checkSource(op.sourceId, atTip);
     const expected = this.reader.contentDigest(op.sourceId, op.endIndex);
     const copyId = randomUUID();
     const projectId = summary.project_id;
@@ -92,25 +97,27 @@ export class ForkService {
     return this.nativeFork(hub, copyId, op.endIndex);
   }
   async run(hub, request) {
-    const summary = this.reader.assertIdle(request.sourceId);
+    const summary = this.checkSource(request.sourceId, request.endIndex == null);
     const initialRows = this.reader.read(request.sourceId);
     const live = await this.call(hub, 'GetCascadeTrajectory', { cascadeId: request.sourceId, disableRehydration: true });
-    if (live.status !== 'CASCADE_RUN_STATUS_IDLE') throw new Error('会话正在运行，请等待回复结束。');
     const stoppedTurns = (live.trajectory?.executorMetadatas || [])
       .filter(run => run.terminationReason === 'EXECUTOR_TERMINATION_REASON_USER_CANCELED')
       .map(run => run.lastStepIdx ?? 0);
-    const point = selectForkPoint(initialRows, request.endIndex, stoppedTurns);
+    const point = selectForkPoint(initialRows, request.endIndex, stoppedTurns, { liveStatus: live.status });
     // Re-read after the live status check. Never turn a stale visible point into a different one.
-    this.reader.assertIdle(request.sourceId);
     const latestRows = this.reader.read(request.sourceId);
-    const latest = selectForkPoint(latestRows, request.endIndex, stoppedTurns);
-    if (latest.index !== point.index) throw new Error('会话刚刚更新，请再点击一次。');
-    const sourceDigest = this.reader.contentDigest(request.sourceId);
+    const latestSummary = this.checkSource(request.sourceId, false);
+    const latestStatus = latestSummary.status && latestSummary.status !== 'CASCADE_RUN_STATUS_IDLE' ? latestSummary.status : live.status;
+    const latest = selectForkPoint(latestRows, request.endIndex, stoppedTurns, { liveStatus: latestStatus });
+    if (latest.atTip) this.checkSource(request.sourceId, true);
+    if (latest.index !== point.index || latest.turn !== point.turn) throw new Error('会话刚刚更新，请再点击一次。');
+    const digestEnd = latest.atTip ? Number.MAX_SAFE_INTEGER : point.index;
+    const sourceDigest = this.reader.contentDigest(request.sourceId, digestEnd);
     const base = (summary.title || '未命名会话').slice(0, 140);
     const op = { sourceId: request.sourceId, requestedIndex: request.endIndex, endIndex: point.index, turn: point.turn, title: `${base} · ${request.endIndex == null ? '副本' : `分支（第 ${point.turn} 轮）`}`, createdAt: new Date().toISOString(), state: 'pending', warnings: [] };
     this.journal.put(request.requestId, op);
     try {
-      const response = await this.createConversation(hub, op, summary, live.trajectory, latestRows.at(-1).idx === point.index);
+      const response = await this.createConversation(hub, op, summary, live.trajectory, latest.atTip);
       if (!validId(response.newCascadeId) || response.newCascadeId === request.sourceId) {
         throw new RpcError('客户端没有返回可用的新会话编号，请检查会话列表。', { uncertain: true });
       }
@@ -136,7 +143,7 @@ export class ForkService {
       if (child.status !== 'CASCADE_RUN_STATUS_IDLE' || !child.numTotalSteps) op.warnings.push('新会话状态需要核对。');
       const rows = this.reader.read(op.newId);
       if (rows.filter(r => r.step_type === 14).length !== point.turn) op.warnings.push('新会话的历史长度与预期不同，请核对分叉位置。');
-      if (this.reader.contentDigest(request.sourceId) !== sourceDigest) op.warnings.push('原会话在操作期间发生了更新。');
+      if (this.reader.contentDigest(request.sourceId, digestEnd) !== sourceDigest) op.warnings.push('原会话在操作期间发生了更新。');
     } catch { op.warnings.push('副本已创建，结果核对暂未完成。'); }
     op.state = 'complete'; this.journal.put(request.requestId, op);
     return this.result(op);

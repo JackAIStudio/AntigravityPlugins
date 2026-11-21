@@ -14,4 +14,5 @@ if /usr/bin/pgrep -x Antigravity >/dev/null && [ ! -s "$debug_port_file" ]; then
   exit 1
 fi
 
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS
 exec /usr/bin/open -a "$app_path" --args --remote-debugging-port=0 --remote-debugging-address=127.0.0.1

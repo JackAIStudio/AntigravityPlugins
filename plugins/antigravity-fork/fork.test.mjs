@@ -11,7 +11,12 @@ const rows = [{ idx: 0, step_type: 14, status: 3 }, { idx: 1, step_type: 15, sta
 function setup(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-fork-service-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const calls = [], journal = new Journal(path.join(root, 'operations.json'));
-  const reader = { assertIdle: () => ({ title: '测试', project_id: 'outside-of-project' }), read: id => id === sourceId ? rows : rows.slice(0, 2), contentDigest: () => 'unchanged' };
+  const reader = {
+    assertForkable: (_id, { requireIdle = false } = {}) => ({ title: '测试', project_id: 'outside-of-project', status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0 }),
+    assertIdle: () => ({ title: '测试', project_id: 'outside-of-project', status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0 }),
+    read: id => id === sourceId ? rows : rows.slice(0, 2),
+    contentDigest: () => 'unchanged',
+  };
   const call = async (hub, method, body) => {
     calls.push({ method, body });
     if (overrides[method]) return overrides[method](body);
@@ -22,9 +27,9 @@ function setup(t, overrides = {}) {
   return { service: new ForkService({ reader, journal, call }), journal, calls, reader };
 }
 const request = () => ({ sourceId, requestId, endIndex: 1 });
-test('supports both verified app release series', () => {
-  for (const version of ['2.32.2', '2.33.0', '2.33.1']) assert.equal(isSupported(version), true);
-  for (const version of ['', '2.31.0', '2.34.0']) assert.equal(isSupported(version), false);
+test('supports Antigravity 2.32.0 and newer releases', () => {
+  for (const version of ['2.32.0', '2.32.2', '2.33.0', '2.34.0', '2.100.0', '3.0.0', '2.34.0-rc.1']) assert.equal(isSupported(version), true);
+  for (const version of ['', null, undefined, 'invalid', '1.99.0', '2.31.0', '2.31.9']) assert.equal(isSupported(version), false);
 });
 test('native fork preserves selected boundary, persists origin, and deduplicates repeated delivery', async t => {
   const { service, calls, journal } = setup(t);
@@ -62,7 +67,7 @@ test('an interrupted tip with subagent history becomes an independent native cop
     StartCascade: body => { copyId = body.cascadeId; return { cascadeId: copyId }; },
   });
   reader.read = () => stoppedRows;
-  reader.assertIdle = () => ({ title: '测试', project_id: 'local-project' });
+  reader.assertForkable = () => ({ title: '测试', project_id: 'local-project', status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0 });
   const result = await service.fork({}, { ...request(), endIndex: 3 });
   assert.equal(result.newId, copyId);
   assert.notEqual(copyId, sourceId);
@@ -126,10 +131,92 @@ test('uncertain transport failure stays recorded across restart and cannot be bl
   assert.equal(calls.filter(c => c.method === 'ForkConversation').length, 1);
   assert.equal(calls.some(c => c.method === 'StartCascade'), false);
 });
-test('running source is rejected before a mutation', async t => {
+test('running source rejects full copy and tip fork before a mutation', async t => {
   const { service, calls } = setup(t, { GetCascadeTrajectory: () => ({ status: 'CASCADE_RUN_STATUS_RUNNING' }) });
-  await assert.rejects(service.fork({}, request()), /正在运行/);
+  await assert.rejects(service.fork({}, { ...request(), endIndex: null }), /正在运行/);
+  await assert.rejects(service.fork({}, { ...request(), requestId: '44444444-4444-4444-8444-444444444444', endIndex: 3 }), /正在运行/);
   assert.equal(calls.filter(c => c.method === 'ForkConversation').length, 0);
+});
+test('running source allows forking an earlier completed turn without false update warnings', async t => {
+  const runningRows = [
+    { idx: 0, step_type: 14, status: 3 },
+    { idx: 1, step_type: 15, status: 3 },
+    { idx: 2, step_type: 14, status: 3 },
+    { idx: 3, step_type: 132, status: 2 },
+  ];
+  const digestCalls = [];
+  const { service, reader, calls } = setup(t, {
+    GetCascadeTrajectory: body => body.cascadeId === sourceId
+      ? { status: 'CASCADE_RUN_STATUS_RUNNING', numTotalSteps: 4 }
+      : { status: 'CASCADE_RUN_STATUS_IDLE', numTotalSteps: 3 },
+  });
+  reader.assertForkable = (_id, { requireIdle = false } = {}) => {
+    if (requireIdle) throw new Error('会话正在运行');
+    return { title: '运行中测试', project_id: 'outside-of-project', status: 'CASCADE_RUN_STATUS_RUNNING', not_fully_idle: 1 };
+  };
+  let sourceReadCount = 0;
+  reader.read = id => id === sourceId
+    ? (++sourceReadCount === 1 ? runningRows : [...runningRows, { idx: 4, step_type: 15, status: 8 }])
+    : rows.slice(0, 2);
+  reader.contentDigest = (id, endIndex = Number.MAX_SAFE_INTEGER) => {
+    digestCalls.push({ id, endIndex });
+    return endIndex <= 1 ? 'prefix-stable' : `tip-${sourceReadCount}`;
+  };
+  const result = await service.fork({}, request());
+  assert.equal(result.newId, newId);
+  assert.equal(result.endIndex, 1);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(calls.filter(c => c.method === 'ForkConversation').length, 1);
+  assert.deepEqual(digestCalls, [{ id: sourceId, endIndex: 1 }, { id: sourceId, endIndex: 1 }]);
+});
+test('running source with subagent history forks an earlier turn via temporary copy and cleans it up', async t => {
+  let copyId;
+  const runningRows = [
+    { idx: 0, step_type: 14, status: 3 },
+    { idx: 1, step_type: 15, status: 3 },
+    { idx: 2, step_type: 14, status: 3 },
+    { idx: 3, step_type: 132, status: 2 },
+  ];
+  const { service, reader, calls } = setup(t, {
+    GetCascadeTrajectory: body => body.cascadeId === sourceId
+      ? { status: 'CASCADE_RUN_STATUS_RUNNING', numTotalSteps: 4, trajectory: { metadata: { workspaceUris: ['file:///project'] } } }
+      : { status: 'CASCADE_RUN_STATUS_IDLE', numTotalSteps: 3 },
+    ForkConversation: body => {
+      if (body.sourceCascadeId === sourceId) throw new RpcError('unsupported', { reason: 'subagents' });
+      assert.equal(body.sourceCascadeId, copyId);
+      assert.equal(body.forkAtStepIndex, 1);
+      return { newCascadeId: newId, forkedAtStepIndex: 1 };
+    },
+    StartCascade: body => { copyId = body.cascadeId; return { cascadeId: copyId }; },
+  });
+  reader.assertForkable = (_id, { requireIdle = false } = {}) => {
+    if (requireIdle) throw new Error('会话正在运行');
+    return { title: '子代理运行中', project_id: '', status: 'CASCADE_RUN_STATUS_RUNNING', not_fully_idle: 1 };
+  };
+  reader.read = id => id === newId ? rows.slice(0, 2) : runningRows;
+  reader.contentDigest = (_id, endIndex = Number.MAX_SAFE_INTEGER) => endIndex === 1 ? 'prefix-stable' : 'tip-changing';
+  const result = await service.fork({}, request());
+  assert.equal(result.newId, newId);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(calls.filter(c => c.method === 'StartCascade').length, 1);
+  assert.deepEqual(calls.find(c => c.method === 'DeleteCascadeTrajectory').body, { cascadeId: copyId });
+});
+test('idle source with running background task allows full copy', async t => {
+  const bgRows = [
+    { idx: 0, step_type: 14, status: 3, has_task: 0 },
+    { idx: 1, step_type: 132, status: 2, has_task: 1 },
+    { idx: 2, step_type: 15, status: 3, has_task: 0 },
+  ];
+  const { service, reader } = setup(t, {
+    GetCascadeTrajectory: () => ({ status: 'CASCADE_RUN_STATUS_IDLE', numTotalSteps: 3 }),
+    ForkConversation: () => ({ newCascadeId: newId, forkedAtStepIndex: 2 }),
+  });
+  reader.assertForkable = () => ({ title: '后台任务', project_id: 'outside-of-project', status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 1 });
+  reader.read = id => id === sourceId ? bgRows : [{ idx: 0, step_type: 14, status: 3 }, { idx: 1, step_type: 132, status: 6 }, { idx: 2, step_type: 15, status: 3 }];
+  const result = await service.fork({}, { ...request(), endIndex: null });
+  assert.equal(result.newId, newId);
+  assert.equal(result.endIndex, 2);
+  assert.deepEqual(result.warnings, []);
 });
 test('a new turn arriving during validation does not silently shift a full-copy boundary', async t => {
   const { service, calls, reader } = setup(t);

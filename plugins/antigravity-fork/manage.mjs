@@ -29,7 +29,7 @@ async function bootstrap(allowExisting = false) {
 const command = process.argv[2] || 'status';
 if (process.platform !== 'darwin') throw new Error('此安装器适用于 macOS。');
 if (command === 'install') {
-  if (!isSupported(installedVersion())) throw new Error(`当前客户端 ${installedVersion() || '未知'} 暂未适配。`);
+  if (!isSupported(installedVersion())) throw new Error(`当前客户端 ${installedVersion() || '未知'} 低于最低支持版本 2.32.0。`);
   for (const dir of [target, path.dirname(plist), logs]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   launch('bootout', `${domain}/${label}`);
   if (source !== target) for (const file of ['client.js', 'connection.mjs', 'messages.mjs', 'fork.mjs', 'daemon.mjs', 'manage.mjs', 'README.txt']) fs.copyFileSync(path.join(source, file), path.join(target, file));
@@ -55,7 +55,7 @@ if (command === 'install') {
 } else if (command === 'status') {
   const r = launch('print', `${domain}/${label}`);
   console.log(r.status === 0 ? r.stdout.split('\n').filter(l => /state =|pid =|last exit/.test(l)).join('\n') : '未运行');
-  console.log(`Antigravity ${installedVersion() || '未知'}；${isSupported(installedVersion()) ? '属于已适配版本系列' : '已暂停创建，等待兼容更新'}`);
+  console.log(`Antigravity ${installedVersion() || '未知'}；${isSupported(installedVersion()) ? '满足最低版本要求（>= 2.32.0）' : '低于最低支持版本 2.32.0，已暂停创建'}`);
   if (!fs.existsSync(path.join(os.homedir(), 'Library/Application Support/Antigravity/DevToolsActivePort'))) {
     console.log('尚未检测到 Antigravity 本机调试端口。请通过仓库的启动器打开客户端。');
   }

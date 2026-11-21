@@ -62,7 +62,8 @@ async function attach(target, hub) {
 async function handleRequest(session, requestId, contextId) {
   let result;
   try {
-    if (!isSupported(installedVersion())) throw new Error('当前 Antigravity 版本暂未适配。');
+    const version = installedVersion();
+    if (!isSupported(version)) throw new Error(`当前 Antigravity 版本（${version || '未知'}）低于 2.32.0，暂不支持分叉。`);
     const read = await session.send('Runtime.evaluate', { expression: `${CLIENT}?.takeRequest(${JSON.stringify(requestId)})`, returnByValue: true, contextId });
     const request = read.result?.value;
     if (!request || request.requestId !== requestId) return;
@@ -80,7 +81,7 @@ async function update(session, version) {
     if (!view) { await session.send('Runtime.evaluate', { expression: source }); return; }
     const ids = (view.ids || []).filter(validId);
     if (validId(view.activeId)) ids.push(view.activeId);
-    const payload = { supported: isSupported(version), message: isSupported(version) ? '' : `当前版本 ${version || '未知'} 暂未适配，已暂停分叉。`, summaries: reader.summaries(ids), origins: {} };
+    const payload = { supported: isSupported(version), message: isSupported(version) ? '' : `当前版本 ${version || '未知'} 低于 2.32.0，暂不支持分叉。`, summaries: reader.summaries(ids), origins: {} };
     for (const id of ids) {
       const origin = journal.origin(id);
       if (origin) payload.origins[id] = { sourceId: origin.sourceId, endIndex: origin.endIndex, turn: origin.turn };
@@ -127,5 +128,5 @@ async function shutdown() {
   process.exit(0);
 }
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
-log('Antigravity Fork 1.0.2 started; native conversation RPC, local only');
+log('Antigravity Fork 1.0.4 started; native conversation RPC, local only');
 const timer = setInterval(tick, 1500); await tick();

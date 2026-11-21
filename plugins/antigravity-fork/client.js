@@ -1,5 +1,5 @@
 (() => {
-  const KEY = '__antigravityForkV1', VERSION = '1.0.2', BINDING = '__antigravityForkRequestV1';
+  const KEY = '__antigravityForkV1', VERSION = '1.0.4', BINDING = '__antigravityForkRequestV1';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
@@ -22,17 +22,21 @@
     return fiber;
   }
   function context(element) {
-    let fiber = currentFiber(element), cid = '', steps = null;
+    let fiber = currentFiber(element), cid = '', steps = null, isLatest = null;
     for (let i = 0; fiber && i < 80; i++, fiber = fiber.return) {
       const p = fiber.memoizedProps;
       if (!p || typeof p !== 'object') continue;
-      if (!steps && Array.isArray(p.steps) && p.steps.length && p.steps.at(-1)?.metadata) steps = p.steps;
+      if (!steps && Array.isArray(p.steps) && p.steps.length && p.steps.at(-1)?.metadata) {
+        steps = p.steps;
+        if (typeof p.isLatest === 'boolean') isLatest = p.isLatest;
+      }
       if (!cid && validId(p.cascadeId)) cid = p.cascadeId;
       if (!cid && validId(p.conversationId)) cid = p.conversationId;
       if (cid && steps) break;
     }
+    if (isLatest === null) isLatest = Boolean(element.closest?.('[data-turn-content="latest"]'));
     const index = steps?.at(-1)?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
-    return { cid, index: Number.isInteger(index) && index >= 0 ? index : null };
+    return { cid, index: Number.isInteger(index) && index >= 0 ? index : null, isLatest };
   }
 
   const noticeHost = document.createElement('ag-fork-notice');
@@ -68,14 +72,18 @@
     }
     if (!removed && activeId() === from) location.assign(conversationUrl(id, projectId));
   }
-  function blocked(cid) {
-    if (!state.supported) return state.message || '当前版本暂未适配';
+  function blocked(cid, { whole = false, isLatest = false } = {}) {
+    if (!state.supported) return state.message || '当前版本暂不支持分叉';
     if (busy.has(cid)) return '正在创建分支…';
     const s = state.summaries[cid];
     if (!s) return '正在读取会话状态';
     if (s.parent_conversation_id || s.battle_id) return '第一版仅支持普通主会话';
-    if (s.status !== 'CASCADE_RUN_STATUS_IDLE' || s.not_fully_idle) return '请等待会话和后台任务完成';
     if (s.step_count < 1) return '请先发送一条消息';
+    if (s.status !== 'CASCADE_RUN_STATUS_IDLE' && (whole || isLatest)) {
+      return whole
+        ? '当前回复生成中；可点已结束回合的「分叉」，或等本轮结束后复制会话'
+        : '请等待当前回复结束';
+    }
     return '';
   }
   function submit(event, mount) {
@@ -83,7 +91,7 @@
     scan();
     const d = mount.describe();
     if (!validId(d.cid) || (!mount.whole && d.index == null)) { notice('无法准确定位这条回复，请重新打开会话。'); return; }
-    const reason = blocked(d.cid); if (reason) { notice(reason); return; }
+    const reason = blocked(d.cid, { whole: mount.whole, isLatest: d.isLatest }); if (reason) { notice(reason); return; }
     if (typeof window[BINDING] !== 'function') { notice('分叉服务正在重连，请稍后再试。'); return; }
     const requestId = crypto.randomUUID();
     requests.set(requestId, { requestId, sourceId: d.cid, endIndex: mount.whole ? null : d.index, createdAt: Date.now() });
@@ -113,11 +121,11 @@
     const headers = [...document.querySelectorAll('button[aria-label="More actions"]')].filter(b => !b.closest('[data-testid="agent-response"]'));
     for (const header of headers) {
       if (!header.parentElement || mounts.has(header)) continue;
-      const describe = () => ({ cid: context(header).cid || (headers.length === 1 ? activeId() : ''), index: null });
+      const describe = () => ({ cid: context(header).cid || (headers.length === 1 ? activeId() : ''), index: null, isLatest: true });
       if (validId(describe().cid)) makeMount(header, header.parentElement, true, describe);
     }
     for (const mount of mounts.values()) {
-      const d = mount.describe(), reason = !validId(d.cid) || !mount.whole && d.index == null ? '无法定位这条回复' : blocked(d.cid);
+      const d = mount.describe(), reason = !validId(d.cid) || !mount.whole && d.index == null ? '无法定位这条回复' : blocked(d.cid, { whole: mount.whole, isLatest: d.isLatest });
       mount.button.disabled = Boolean(reason);
       const label = mount.whole ? '复制为新会话' : '从这里分叉';
       mount.button.setAttribute('aria-label', label); mount.button.title = reason || (mount.whole ? '复制聊天历史，工作文件保持当前状态' : '保留到这个回合为止的历史，创建新会话');
@@ -146,7 +154,11 @@
       const request = requests.get(id); if (!request) return;
       requests.delete(id); busy.delete(request.sourceId); scan();
       if (result.error) { notice(result.error); return; }
-      const message = result.warnings?.length ? `已创建新会话。\n${result.warnings.join('\n')}` : '已创建新会话，原会话已保留。';
+      const sourceStatus = state.summaries[request.sourceId]?.status;
+      const baseMessage = sourceStatus && sourceStatus !== 'CASCADE_RUN_STATUS_IDLE'
+        ? '已创建新会话，原会话仍在后台继续运行。'
+        : '已创建新会话，原会话已保留。';
+      const message = result.warnings?.length ? `已创建新会话。\n${result.warnings.join('\n')}` : baseMessage;
       notice(message, result);
       if (activeId() === request.sourceId) {
         try { sessionStorage.setItem('antigravity-fork-notice', JSON.stringify({ message, at: Date.now() })); } catch {}

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-fork",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "description": "为 Antigravity 桌面版添加复制会话和按回复分叉入口",

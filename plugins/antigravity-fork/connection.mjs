@@ -23,7 +23,16 @@ export function installedVersion(app = '/Applications/Antigravity.app') {
     return xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1] || '';
   } catch { return ''; }
 }
-export const isSupported = version => /^2\.(32|33)\.\d+$/.test(version);
+export const MIN_SUPPORTED_VERSION = [2, 32, 0];
+export function isSupported(version) {
+  const match = typeof version === 'string' && version.trim().match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  if (!match) return false;
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < 3; i++) {
+    if (parts[i] !== MIN_SUPPORTED_VERSION[i]) return parts[i] > MIN_SUPPORTED_VERSION[i];
+  }
+  return true;
+}
 
 export class RpcError extends Error {
   constructor(message, { uncertain = false, code = '', reason = '' } = {}) {
