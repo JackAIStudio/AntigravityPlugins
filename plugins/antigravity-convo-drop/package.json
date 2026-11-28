@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-convo-drop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在 Antigravity 桌面版中将侧边栏会话拖入输入框区域，直接插入原生的 @conversation 引用，同时保留拖向对话区的原生分屏与侧边栏排序",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check convo-drop.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
