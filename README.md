@@ -28,7 +28,8 @@ AntigravityPlugins/
         └── README.txt
     ├── antigravity-fork/          # 独立安装的会话复制与分叉插件
     ├── antigravity-terminal/      # 独立安装的项目外部终端与新会话侧边栏快捷入口
-    └── antigravity-convo-drop/    # 独立安装的侧边栏会话拖入输入框生成原生 @conversation 引用插件
+    ├── antigravity-convo-drop/    # 独立安装的侧边栏会话拖入输入框生成原生 @conversation 引用插件
+    └── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
 ```
 
 ## 当前插件
@@ -39,6 +40,7 @@ AntigravityPlugins/
 | [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉（含运行中分叉历史回合），并返回原会话 | macOS，Antigravity App 2.32.0+ | 1.0.4 |
 | [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status`，同时在 New Conversation 页面补齐右侧边栏展开按钮 | macOS，Antigravity App 2.32.0+ | 1.0.0 |
 | [antigravity-convo-drop](plugins/antigravity-convo-drop/README.md) | 将左侧边栏会话拖入输入框卡片，直接插入原生 `@conversation` 会话引用；拖向对话正文区仍保留原生分屏 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
+| [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 
 安装插件后，在 Finder 双击 [open-antigravity.command](open-antigravity.command) 打开客户端。它为当前 Antigravity 进程开启仅本机可用的调试连接。应用升级后的自动重启可能丢掉启动参数。如果插件消失，退出 Antigravity 后再用启动器打开。
 
@@ -83,6 +85,15 @@ npm --prefix plugins/antigravity-convo-drop run check
 npm --prefix plugins/antigravity-convo-drop test
 npm --prefix plugins/antigravity-convo-drop run install:local
 npm --prefix plugins/antigravity-convo-drop run status
+```
+
+文件夹绝对路径复制插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-copy-path run check
+npm --prefix plugins/antigravity-copy-path test
+npm --prefix plugins/antigravity-copy-path run install:local
+npm --prefix plugins/antigravity-copy-path run status
 ```
 
 ## 后续新增插件
