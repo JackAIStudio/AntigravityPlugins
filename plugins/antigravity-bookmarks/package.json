@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-bookmarks",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在 Antigravity 桌面版的对话轮次导航条、悬停预览卡与回复工具栏中收藏并高亮重要轮次，支持快速回顾跳转",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check bookmarks.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
