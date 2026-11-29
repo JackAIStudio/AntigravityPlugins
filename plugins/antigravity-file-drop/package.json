@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-file-drop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在 Antigravity 桌面版中为拖入输入框的文件/文件夹提供兜底：当原生无法接收（如超 20MB、格式不支持、静默失败等）时，保留原生提示并自动将加双引号的本机绝对路径独占一行插入输入框",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check file-drop.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
