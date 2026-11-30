@@ -31,7 +31,8 @@ AntigravityPlugins/
     ├── antigravity-convo-drop/    # 独立安装的侧边栏会话拖入输入框生成原生 @conversation 引用插件
     ├── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
     ├── antigravity-bookmarks/     # 独立安装的对话轮次收藏、导航条琥珀金高亮与快速回顾跳转插件
-    └── antigravity-file-drop/     # 独立安装的拖入文件失败时自动插入带引号绝对路径兜底插件
+    ├── antigravity-file-drop/     # 独立安装的拖入文件失败时自动插入带引号绝对路径兜底插件
+    └── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
 ```
 
 ## 当前插件
@@ -45,6 +46,7 @@ AntigravityPlugins/
 | [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入文件/文件夹被原生拒收（如超 20MB、格式不支持、静默失败等）时，保留原生提示并自动将加引号的本机绝对路径独占一行写入输入框 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
+| [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 
 安装插件后，在 Finder 双击 [open-antigravity.command](open-antigravity.command) 打开客户端。它为当前 Antigravity 进程开启仅本机可用的调试连接。应用升级后的自动重启可能丢掉启动参数。如果插件消失，退出 Antigravity 后再用启动器打开。
 
@@ -116,6 +118,15 @@ npm --prefix plugins/antigravity-file-drop run check
 npm --prefix plugins/antigravity-file-drop test
 npm --prefix plugins/antigravity-file-drop run install:local
 npm --prefix plugins/antigravity-file-drop run status
+```
+
+本机文件/文件夹右键 Reveal in Finder 插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-reveal-finder run check
+npm --prefix plugins/antigravity-reveal-finder test
+npm --prefix plugins/antigravity-reveal-finder run install:local
+npm --prefix plugins/antigravity-reveal-finder run status
 ```
 
 ## 后续新增插件
