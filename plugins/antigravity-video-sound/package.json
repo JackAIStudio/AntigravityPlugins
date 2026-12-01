@@ -1,6 +1,6 @@
 {
   "name": "antigravity-video-sound",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "在 Antigravity 桌面版中为右侧栏视频预览与聊天内联视频提供可配置的声音模式（默认有声 / 记住上次状态与音量 / 默认静音），支持顶栏快捷切换与设置页持久配置",

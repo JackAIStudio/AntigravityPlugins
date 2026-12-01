@@ -1,8 +1,8 @@
 (() => {
   const KEY = '__antigravityVideoSoundV1';
   const BINDING = '__antigravityVideoSoundRequestV1';
-  const VERSION = '1.0.0';
-  const BUILD = '1.0.0-1';
+  const VERSION = '1.0.1';
+  const BUILD = '1.0.1-1';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.build === BUILD) return;
   window[KEY]?.remove();
@@ -46,6 +46,8 @@
   };
   let removed = false;
   let scheduled = 0;
+  let revealRecheckTimer = 0;
+  let visibilityWatchTimer = 0;
   let rememberTimer = 0;
   let pendingRememberPayload = null;
   let popoverAnchor = null;
@@ -89,30 +91,51 @@
     return cfg.rememberedMuted ? `静音 · ${pct}%` : `有声 · ${pct}%`;
   }
 
+  function isZeroCssSize(value) {
+    if (typeof value !== 'string') return false;
+    const clean = value.trim().toLowerCase();
+    return clean === '0' || clean === '0px' || clean === '0%';
+  }
+
   function isElementVisible(el) {
     if (!el || el.isConnected === false) return false;
     let cur = el;
-    for (let i = 0; cur && i < 20; i++, cur = cur.parentElement) {
-      if (cur.hidden) return false;
-      if (cur.style && cur.style.display === 'none') return false;
-      if (cur.style && cur.style.visibility === 'hidden') return false;
+    for (let i = 0; cur && cur !== document.documentElement && i < 64; i++, cur = cur.parentElement) {
+      if (cur.hidden || cur.inert) return false;
       if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+      const st = cur.style;
+      if (st) {
+        if (st.display === 'none') return false;
+        if (st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+        if (st.opacity === '0') return false;
+        if ((isZeroCssSize(st.width) || isZeroCssSize(st.height)) && st.overflow !== 'visible') return false;
+      }
+      let cs = null;
       if (typeof getComputedStyle === 'function') {
         try {
-          const cs = getComputedStyle(cur);
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+          cs = getComputedStyle(cur);
         } catch {}
+      }
+      if (cs) {
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+        if (cs.opacity === '0') return false;
+        const clipsX = cs.overflow === 'hidden' || cs.overflow === 'clip' || cs.overflowX === 'hidden' || cs.overflowX === 'clip';
+        const clipsY = cs.overflow === 'hidden' || cs.overflow === 'clip' || cs.overflowY === 'hidden' || cs.overflowY === 'clip';
+        if ((clipsX || clipsY) && typeof cur.getBoundingClientRect === 'function') {
+          try {
+            const r = cur.getBoundingClientRect();
+            if (r && typeof r.width === 'number' && typeof r.height === 'number') {
+              if ((clipsX && r.width <= 1) || (clipsY && r.height <= 1)) return false;
+            }
+          } catch {}
+        }
       }
     }
     if (typeof el.getBoundingClientRect === 'function') {
       try {
         const rect = el.getBoundingClientRect();
         if (rect && typeof rect.width === 'number' && typeof rect.height === 'number') {
-          if (rect.width === 0 && rect.height === 0 && rect.left === 0 && rect.top === 0) {
-            // In real Chromium, detached/display:none elements have an all-zero rect.
-            // Ignore only when offsetParent is also explicitly null (real DOM).
-            if ('offsetParent' in el && el.offsetParent === null) return false;
-          }
+          if (rect.width <= 1 || rect.height <= 1) return false;
         }
       } catch {}
     }
@@ -872,9 +895,30 @@
     } catch {}
   }
 
+  function suppressHiddenVideo(rec) {
+    const video = rec?.video;
+    if (!video) return;
+    if (!rec.suppressedByHidden) {
+      rec.wasPlayingBeforeHide = Boolean(!video.paused && !video.ended);
+      rec.savedBeforeHide = {
+        muted: Boolean(video.muted),
+        volume: normalizeVolume(video.volume, 1),
+      };
+      rec.modeWhenHidden = config.mode;
+      rec.suppressedByHidden = true;
+    }
+    writeVideoAudio(rec, { muted: true });
+    if (!video.paused && typeof video.pause === 'function') {
+      try {
+        video.pause();
+      } catch {}
+    }
+  }
+
   function tryResumeAutoPlay(rec) {
     const video = rec.video;
     if (!video || !rec.hadAutoPlay || video.muted) return;
+    if (!isElementVisible(video)) return;
     if (!video.paused || video.ended) return;
     if (typeof video.play !== 'function') return;
     try {
@@ -891,17 +935,111 @@
     } catch {}
   }
 
+  function tryResumePlayback(rec) {
+    const video = rec.video;
+    if (!video || !isElementVisible(video)) return;
+    if (!video.paused || video.ended) return;
+    if (typeof video.play !== 'function') return;
+    try {
+      const result = video.play();
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {});
+      }
+    } catch {}
+  }
+
   function applyAudioToVideo(rec, { force = false, reason = 'initial' } = {}) {
     if (removed || !state.supported || !rec?.video) return;
+    if (!isElementVisible(rec.video)) {
+      rec.pendingInitialApply = true;
+      suppressHiddenVideo(rec);
+      return;
+    }
     if (!force && rec.userOverridden) return;
 
+    rec.suppressedByHidden = false;
+    rec.pendingInitialApply = false;
     const desired = resolveDesiredAudio(config, rec.video.volume);
     writeVideoAudio(rec, desired);
     rec.appliedRevision = state.synced ? state.revision : 0;
     rec.srcKey = currentVideoSrc(rec.video) || rec.srcKey;
 
-    if (!desired.muted && (reason === 'initial' || reason === 'src-change' || reason === 'sync-initial' || reason === 'metadata')) {
+    if (!desired.muted && (reason === 'initial' || reason === 'src-change' || reason === 'sync-initial' || reason === 'metadata' || reason === 'became-visible')) {
       tryResumeAutoPlay(rec);
+    } else if (desired.muted && reason === 'became-visible' && rec.hadAutoPlay) {
+      tryResumePlayback(rec);
+    }
+  }
+
+  function syncVideoVisibility(rec) {
+    if (removed || !state.supported || !rec?.video) return false;
+    const visible = isElementVisible(rec.video);
+    const changed = visible !== rec.wasVisible;
+    rec.wasVisible = visible;
+
+    if (!visible) {
+      if (!rec.suppressedByHidden || !rec.video.muted || !rec.video.paused) {
+        suppressHiddenVideo(rec);
+      }
+      return changed;
+    }
+
+    if (rec.suppressedByHidden) {
+      const wasPending = rec.pendingInitialApply;
+      const modeChangedWhileHidden = rec.modeWhenHidden && rec.modeWhenHidden !== config.mode;
+      const saved = rec.savedBeforeHide;
+      const shouldResume = rec.wasPlayingBeforeHide;
+      rec.suppressedByHidden = false;
+      rec.savedBeforeHide = null;
+      rec.wasPlayingBeforeHide = false;
+      rec.modeWhenHidden = '';
+
+      if (wasPending || modeChangedWhileHidden || !saved) {
+        rec.pendingInitialApply = false;
+        if (modeChangedWhileHidden) rec.userOverridden = false;
+        applyAudioToVideo(rec, { force: true, reason: 'became-visible' });
+      } else {
+        writeVideoAudio(rec, saved);
+        if (shouldResume) tryResumePlayback(rec);
+      }
+    }
+    return changed;
+  }
+
+  function syncAllVisibility() {
+    if (removed || !state.supported) return false;
+    let anyChanged = false;
+    for (const rec of trackedVideos.values()) {
+      if (rec.video.isConnected === false) continue;
+      if (syncVideoVisibility(rec)) anyChanged = true;
+    }
+    updateVisibilityWatchdog();
+    return anyChanged;
+  }
+
+  function updateVisibilityWatchdog() {
+    if (removed || !state.supported) {
+      clearInterval(visibilityWatchTimer);
+      visibilityWatchTimer = 0;
+      return;
+    }
+    let needsWatch = false;
+    for (const rec of trackedVideos.values()) {
+      if (rec.video.isConnected === false) continue;
+      if (!rec.video.paused || !rec.video.muted || rec.suppressedByHidden) {
+        needsWatch = true;
+        break;
+      }
+    }
+    if (needsWatch && !visibilityWatchTimer) {
+      visibilityWatchTimer = setInterval(() => {
+        if (removed) return;
+        const changed = syncAllVisibility();
+        if (changed) refreshAllUi();
+      }, 250);
+    } else if (!needsWatch && visibilityWatchTimer) {
+      clearInterval(visibilityWatchTimer);
+      visibilityWatchTimer = 0;
     }
   }
 
@@ -938,6 +1076,7 @@
   }
 
   function attachVideo(video, info) {
+    const initiallyVisible = isElementVisible(video);
     const rec = {
       video,
       kind: info.kind,
@@ -948,12 +1087,22 @@
       lastProgrammatic: null,
       hadAutoPlay: hasAutoPlay(video),
       notAllowedNotified: false,
+      wasVisible: initiallyVisible,
+      suppressedByHidden: false,
+      pendingInitialApply: !initiallyVisible,
+      wasPlayingBeforeHide: false,
+      savedBeforeHide: null,
+      modeWhenHidden: '',
       cleanup: null,
     };
 
     const onVolumeChange = () => {
       if (removed) return;
       if (isProgrammaticEcho(rec, video)) return;
+      if (!isElementVisible(video)) {
+        suppressHiddenVideo(rec);
+        return;
+      }
       rec.userOverridden = true;
       const muted = Boolean(video.muted);
       const volume = normalizeVolume(video.volume, 1);
@@ -969,6 +1118,16 @@
       refreshAllUi();
     };
 
+    const onPlayAttempt = () => {
+      if (removed || !state.supported) return;
+      if (!isElementVisible(video)) {
+        suppressHiddenVideo(rec);
+        refreshAllUi();
+      } else {
+        updateVisibilityWatchdog();
+      }
+    };
+
     const onLoadStart = () => {
       if (removed || !state.supported) return;
       const nextSrc = currentVideoSrc(video);
@@ -976,13 +1135,31 @@
         rec.srcKey = nextSrc;
         rec.userOverridden = false;
         rec.notAllowedNotified = false;
-        applyAudioToVideo(rec, { force: true, reason: 'src-change' });
+        rec.savedBeforeHide = null;
+        if (!isElementVisible(video)) {
+          rec.pendingInitialApply = true;
+          rec.wasVisible = false;
+          suppressHiddenVideo(rec);
+        } else {
+          rec.wasVisible = true;
+          applyAudioToVideo(rec, { force: true, reason: 'src-change' });
+        }
         refreshAllUi();
       }
     };
 
     const onLoadedMetadata = () => {
-      if (removed || !state.supported || rec.userOverridden) return;
+      if (removed || !state.supported) return;
+      if (!isElementVisible(video)) {
+        suppressHiddenVideo(rec);
+        return;
+      }
+      if (rec.suppressedByHidden) {
+        syncVideoVisibility(rec);
+        refreshAllUi();
+        return;
+      }
+      if (rec.userOverridden) return;
       const desired = resolveDesiredAudio(config, video.volume);
       if (Boolean(video.muted) !== desired.muted) {
         applyAudioToVideo(rec, { force: true, reason: 'metadata' });
@@ -991,17 +1168,27 @@
     };
 
     video.addEventListener('volumechange', onVolumeChange);
+    video.addEventListener('play', onPlayAttempt);
+    video.addEventListener('playing', onPlayAttempt);
     video.addEventListener('loadstart', onLoadStart);
     video.addEventListener('loadedmetadata', onLoadedMetadata);
 
     rec.cleanup = () => {
       video.removeEventListener('volumechange', onVolumeChange);
+      video.removeEventListener('play', onPlayAttempt);
+      video.removeEventListener('playing', onPlayAttempt);
       video.removeEventListener('loadstart', onLoadStart);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
     };
 
     trackedVideos.set(video, rec);
-    applyAudioToVideo(rec, { force: true, reason: 'initial' });
+    if (!initiallyVisible) {
+      rec.pendingInitialApply = true;
+      suppressHiddenVideo(rec);
+    } else {
+      applyAudioToVideo(rec, { force: true, reason: 'initial' });
+    }
+    updateVisibilityWatchdog();
     return rec;
   }
 
@@ -1012,6 +1199,7 @@
       rec.cleanup?.();
     } catch {}
     trackedVideos.delete(video);
+    updateVisibilityWatchdog();
   }
 
   // ---- Header Trigger Mounting ----
@@ -1262,13 +1450,19 @@
     }
 
     config = { ...config, mode: clean };
-    // Apply immediately to all tracked videos so the user hears the change right away.
+    // Apply immediately to visible videos; keep hidden/collapsed videos muted & paused.
     for (const rec of trackedVideos.values()) {
       if (rec.video.isConnected === false) continue;
       rec.userOverridden = false;
       rec.notAllowedNotified = false;
-      applyAudioToVideo(rec, { force: true, reason: 'mode-change' });
+      if (isElementVisible(rec.video)) {
+        applyAudioToVideo(rec, { force: true, reason: 'mode-change' });
+      } else {
+        rec.pendingInitialApply = true;
+        suppressHiddenVideo(rec);
+      }
     }
+    updateVisibilityWatchdog();
     if (closeAfter) popover.close();
     refreshAllUi();
 
@@ -1304,9 +1498,15 @@
       for (const rec of trackedVideos.values()) {
         if (rec.video.isConnected === false) continue;
         rec.userOverridden = false;
-        applyAudioToVideo(rec, { force: true, reason: 'mode-change' });
+        if (isElementVisible(rec.video)) {
+          applyAudioToVideo(rec, { force: true, reason: 'mode-change' });
+        } else {
+          rec.pendingInitialApply = true;
+          suppressHiddenVideo(rec);
+        }
       }
     }
+    updateVisibilityWatchdog();
     refreshAllUi();
     showNotice('已重置记住的视频声音状态', '已恢复为有声 · 100%', 2000);
 
@@ -1360,10 +1560,18 @@
           if (hadSrc) {
             existing.userOverridden = false;
             existing.notAllowedNotified = false;
+            existing.savedBeforeHide = null;
           }
-          if (!existing.userOverridden) {
+          if (!isElementVisible(video)) {
+            existing.pendingInitialApply = true;
+            existing.wasVisible = false;
+            suppressHiddenVideo(existing);
+          } else if (!existing.userOverridden) {
+            existing.wasVisible = true;
             applyAudioToVideo(existing, { force: true, reason: 'src-change' });
           }
+        } else {
+          syncVideoVisibility(existing);
         }
       }
     }
@@ -1373,7 +1581,19 @@
       if (!activeSet.has(video)) untrackVideo(video);
     }
 
+    updateVisibilityWatchdog();
     refreshAllUi();
+  }
+
+  function scheduleRevealRecheck() {
+    if (removed) return;
+    clearTimeout(revealRecheckTimer);
+    revealRecheckTimer = setTimeout(() => {
+      revealRecheckTimer = 0;
+      if (removed) return;
+      const changed = syncAllVisibility();
+      if (changed) refreshAllUi();
+    }, 180);
   }
 
   function schedule() {
@@ -1409,29 +1629,39 @@
   document.addEventListener('keydown', onGlobalKeyDown, true);
   window.addEventListener('resize', onWindowResize);
 
+  const VISIBILITY_ATTRS = new Set(['hidden', 'style', 'class', 'aria-hidden', 'inert', 'data-split-transition']);
+
   const observer = typeof MutationObserver === 'function'
     ? new MutationObserver(mutations => {
+        let shouldScan = false;
+        let touchedVisibility = false;
         for (const m of mutations) {
           if (m.type === 'attributes') {
             if (m.target?.tagName?.toUpperCase() === 'VIDEO') {
-              schedule();
-              return;
+              shouldScan = true;
+              continue;
             }
-            if ((m.attributeName === 'hidden' || m.attributeName === 'style') && trackedVideos.size > 0) {
+            if (VISIBILITY_ATTRS.has(m.attributeName) && trackedVideos.size > 0) {
               for (const video of trackedVideos.keys()) {
                 if (m.target === video || m.target?.contains?.(video)) {
-                  schedule();
-                  return;
+                  touchedVisibility = true;
+                  shouldScan = true;
+                  break;
                 }
               }
             }
             continue;
           }
           if (m.addedNodes?.length || m.removedNodes?.length) {
-            schedule();
-            return;
+            shouldScan = true;
           }
         }
+        if (touchedVisibility) {
+          // Immediately silence & pause newly hidden videos without waiting for debounce.
+          syncAllVisibility();
+          scheduleRevealRecheck();
+        }
+        if (shouldScan) schedule();
       })
     : null;
 
@@ -1440,7 +1670,7 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['src', 'controls', 'hidden', 'style'],
+      attributeFilter: ['src', 'controls', 'hidden', 'style', 'class', 'aria-hidden', 'inert', 'data-split-transition'],
     });
   }
 
@@ -1452,9 +1682,13 @@
     inspect() {
       let sidePanelVideos = 0;
       let inlineVideos = 0;
+      let visibleVideos = 0;
+      let suppressedVideos = 0;
       for (const rec of trackedVideos.values()) {
         if (rec.kind === 'side-panel') sidePanelVideos += 1;
         else inlineVideos += 1;
+        if (isElementVisible(rec.video)) visibleVideos += 1;
+        if (rec.suppressedByHidden) suppressedVideos += 1;
       }
       return {
         version: VERSION,
@@ -1466,6 +1700,8 @@
         trackedVideos: trackedVideos.size,
         sidePanelVideos,
         inlineVideos,
+        visibleVideos,
+        suppressedVideos,
         mountedTriggers: document.querySelectorAll?.(`[${TRIGGER_ATTR}]`)?.length ?? 0,
         settingsMounted: Boolean(document.querySelector?.(`[${SETTINGS_ATTR}]`)),
         popoverOpen: popover.isOpen(),
@@ -1499,6 +1735,11 @@
       if (state.supported && (!wasSynced || configChanged)) {
         for (const rec of trackedVideos.values()) {
           if (rec.video.isConnected === false) continue;
+          if (!isElementVisible(rec.video)) {
+            if (!wasSynced || config.mode !== prevMode) rec.pendingInitialApply = true;
+            suppressHiddenVideo(rec);
+            continue;
+          }
           if (!wasSynced && rec.appliedRevision === 0 && !rec.userOverridden) {
             applyAudioToVideo(rec, { force: true, reason: 'sync-initial' });
           } else if (config.mode !== prevMode) {
@@ -1527,6 +1768,9 @@
       if (removed) return;
       removed = true;
       clearTimeout(scheduled);
+      clearTimeout(revealRecheckTimer);
+      clearInterval(visibilityWatchTimer);
+      visibilityWatchTimer = 0;
       clearTimeout(rememberTimer);
       observer?.disconnect();
       document.removeEventListener('pointerdown', onGlobalPointerDown, true);

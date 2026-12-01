@@ -368,6 +368,11 @@ function createFakeDom() {
       this.paused = false;
       return Promise.resolve();
     }
+
+    pause() {
+      this.pauseCalls = (this.pauseCalls || 0) + 1;
+      this.paused = true;
+    }
   }
 
   const root = new FakeElement('html');
@@ -499,6 +504,8 @@ function mountClientWithStore(dom, store) {
     crypto: globalThis.crypto,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     Date,
     Math,
     Promise,
@@ -732,6 +739,120 @@ test('client.js mounts native-style General Settings card, updates mode, resets 
     assert.equal(doc.querySelector('[data-ag-video-sound-popover]'), null);
     assert.equal(doc.querySelector('[data-ag-video-sound-notice]'), null);
     assert.equal(dom.win.__antigravityVideoSoundV1, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('client.js immediately mutes and pauses side-panel video when sidebar collapses, without polluting remembered audio, and restores on reopen', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vs-collapse-'));
+  const store = new VideoSoundStore(path.join(tmpDir, 'config.json'));
+  store.applyRequest({ action: 'setMode', mode: 'remember' });
+  store.applyRequest({ action: 'rememberAudio', muted: false, volume: 0.78 });
+
+  const dom = createFakeDom();
+  const { doc, FakeEvent } = dom;
+
+  try {
+    // Wrap side panel inside an aux-pane-split second container matching Antigravity shc/thc.
+    const splitSecond = doc.createElement('div');
+    splitSecond.style = { position: 'relative', width: '480px', overflow: 'hidden', visibility: '' };
+    const { panel, video } = createSidePanelVideo(doc, { src: 'blob:collapse-video' });
+    splitSecond.append(panel);
+    doc.body.append(splitSecond);
+
+    const { api } = mountClientWithStore(dom, store);
+
+    assert.equal(video.muted, false);
+    assert.equal(video.volume, 0.78);
+    assert.equal(video.paused, false);
+    assert.equal(api.inspect().visibleVideos, 1);
+    assert.equal(api.inspect().suppressedVideos, 0);
+
+    // Collapse the side panel just like Antigravity does (width: 0px, overflow: hidden, visibility: hidden).
+    splitSecond.style.width = '0px';
+    splitSecond.style.visibility = 'hidden';
+    dom.triggerMutation([{ type: 'attributes', target: splitSecond, attributeName: 'style' }]);
+
+    // Must be silenced and paused synchronously at 0ms without polluting rememberedMuted.
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+    assert.equal(api.inspect().visibleVideos, 0);
+    assert.equal(api.inspect().suppressedVideos, 1);
+
+    // Simulate a stray volumechange echo or browser play attempt while collapsed.
+    video.dispatchEvent(new FakeEvent('volumechange'));
+    video.paused = false;
+    video.dispatchEvent(new FakeEvent('play'));
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+
+    await new Promise(r => setTimeout(r, 320));
+    assert.equal(store.config.rememberedMuted, false);
+    assert.equal(store.config.rememberedVolume, 0.78);
+
+    // Changing global mode while sidebar is collapsed must NOT wake hidden video up.
+    await api.setMode('unmuted');
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+
+    // Reopen side panel -> should unmute and resume cleanly under current mode.
+    splitSecond.style.width = '480px';
+    splitSecond.style.visibility = '';
+    dom.triggerMutation([{ type: 'attributes', target: splitSecond, attributeName: 'style' }]);
+    await new Promise(r => setTimeout(r, 60));
+
+    assert.equal(video.muted, false);
+    assert.equal(video.paused, false);
+    assert.equal(api.inspect().visibleVideos, 1);
+    assert.equal(api.inspect().suppressedVideos, 0);
+
+    api.remove();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('client.js suppresses hidden video mounted when switching back to a conversation with collapsed sidebar until expanded', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vs-hidden-mount-'));
+  const store = new VideoSoundStore(path.join(tmpDir, 'config.json'));
+  const dom = createFakeDom();
+  const { doc, FakeEvent } = dom;
+
+  try {
+    // Sidebar is already collapsed before conversation mounts its video.
+    const splitSecond = doc.createElement('div');
+    splitSecond.style = { position: 'relative', width: '0px', overflow: 'hidden', visibility: 'hidden' };
+    const { panel, video } = createSidePanelVideo(doc, { src: 'blob:conv-switch-video' });
+    video.paused = false; // Simulate browser autoPlay starting inside hidden collapsed panel.
+    splitSecond.append(panel);
+    doc.body.append(splitSecond);
+
+    const { api } = mountClientWithStore(dom, store);
+
+    // Must stay muted and paused while collapsed, even in default unmuted mode.
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+    assert.equal(api.inspect().mountedTriggers, 0);
+    assert.equal(api.inspect().suppressedVideos, 1);
+
+    // Metadata load or play attempt while still hidden must remain silenced.
+    video.dispatchEvent(new FakeEvent('loadedmetadata'));
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+
+    // Once user expands the sidebar, unmuted policy applies and plays automatically.
+    splitSecond.style.width = '500px';
+    splitSecond.style.visibility = '';
+    dom.triggerMutation([{ type: 'attributes', target: splitSecond, attributeName: 'style' }]);
+    await new Promise(r => setTimeout(r, 60));
+
+    assert.equal(video.muted, false);
+    assert.equal(video.paused, false);
+    assert.equal(api.inspect().mountedTriggers, 1);
+    assert.equal(api.inspect().suppressedVideos, 0);
+
+    api.remove();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
