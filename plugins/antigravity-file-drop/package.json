@@ -1,9 +1,9 @@
 {
   "name": "antigravity-file-drop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "在 Antigravity 桌面版中为拖入输入框的文件/文件夹提供兜底：当原生无法接收（如超 20MB、格式不支持、静默失败等）时，保留原生提示并自动将加双引号的本机绝对路径独占一行插入输入框",
+  "description": "在 Antigravity 桌面版中为拖入或 Cmd+C / Cmd+V 粘贴的文件与文件夹提供路径兜底：原生无法接收时自动写入带双引号的本机绝对路径，自动关闭非阻断的原生 Invalid Media 卡片并改在右下角展示 3 秒自动消失的温和提示",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "check": "node --check client.js && node --check file-drop.mjs && node --check daemon.mjs && node --check manage.mjs",

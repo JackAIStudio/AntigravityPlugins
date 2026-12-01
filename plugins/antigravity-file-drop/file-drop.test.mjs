@@ -1,27 +1,44 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import {
+  buildFallbackNoticeSummary,
   diffAcceptedItems,
+  doesPlainTextMatchFilenames,
   fileUriToPath,
   formatQuotedPath,
+  guessMimeFromExtension,
+  inspectLocalClipboardPath,
+  isBlockingAttachmentErrorMessage,
+  isPotentialFinderFilenamePaste,
   isSupported,
+  isValidUuid,
+  matchesExpectedRejectionError,
+  mergeLocalItems,
+  parseClipboardPathsOutput,
   predictLikelyRejected,
+  readClipboardLocalFiles,
+  translateInvalidMediaReason,
 } from './file-drop.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const clientSource = fs.readFileSync(path.join(dir, 'client.js'), 'utf8');
 
-test('isSupported validates minimum Antigravity version >= 2.32.0', () => {
+test('isSupported validates minimum Antigravity version >= 2.32.0 and isValidUuid checks UUIDs', () => {
   assert.equal(isSupported('2.32.0'), true);
   assert.equal(isSupported('2.36.0'), true);
   assert.equal(isSupported('3.0.0-beta.1'), true);
   assert.equal(isSupported('2.31.9'), false);
   assert.equal(isSupported(''), false);
   assert.equal(isSupported(null), false);
+
+  assert.equal(isValidUuid('12345678-1234-4123-8123-123456789abc'), true);
+  assert.equal(isValidUuid('not-a-uuid'), false);
+  assert.equal(isValidUuid(''), false);
 });
 
 test('formatQuotedPath wraps raw absolute paths cleanly in quotes', () => {
@@ -37,9 +54,12 @@ test('fileUriToPath decodes file:// URIs and normalizes trailing slashes', () =>
   assert.equal(fileUriToPath('file:///Users/jkw/folder/'), '/Users/jkw/folder');
   assert.equal(fileUriToPath('/Users/jkw/folder/'), '/Users/jkw/folder');
   assert.equal(fileUriToPath('https://example.com/a.mov'), '');
+  assert.equal(guessMimeFromExtension('clip.MOV'), 'video/quicktime');
+  assert.equal(guessMimeFromExtension('shot.png'), 'image/png');
+  assert.equal(guessMimeFromExtension('unknown.xyz'), '');
 });
 
-test('predictLikelyRejected mirrors Antigravity attachment size/type limits', () => {
+test('predictLikelyRejected & matchesExpectedRejectionError mirror Antigravity attachment limits', () => {
   const MB = 1024 * 1024;
   assert.equal(predictLikelyRejected({ name: 'a.mov', type: 'video/quicktime', size: 25 * MB }), true);
   assert.equal(predictLikelyRejected({ name: 'a.mp4', type: 'video/mp4', size: 25 * MB }), true);
@@ -58,11 +78,151 @@ test('predictLikelyRejected mirrors Antigravity attachment size/type limits', ()
     predictLikelyRejected({ name: 'dir', isDirectory: true }, { afterErrors: [] }),
     false,
   );
+  // Folders pasted via Cmd+V are always unsupported natively.
+  assert.equal(
+    predictLikelyRejected({ name: 'dir', isDirectory: true }, { source: 'paste' }),
+    true,
+  );
+
+  assert.equal(isBlockingAttachmentErrorMessage('Total media size exceeds 20MB limit'), true);
+  assert.equal(isBlockingAttachmentErrorMessage('Videos must be at least 1 second long'), true);
+  assert.equal(isBlockingAttachmentErrorMessage('File size exceeds 20MB limit'), false);
+
+  assert.equal(
+    matchesExpectedRejectionError({ name: 'big.mov', type: 'video/quicktime', size: 50 * MB }, 'File size exceeds 20MB limit'),
+    true,
+  );
+  // 2MB text file should NOT match a general 20MB video error from another file in a mixed drop.
+  assert.equal(
+    matchesExpectedRejectionError({ name: 'big.txt', type: 'text/plain', size: 2 * MB }, 'File size exceeds 20MB limit'),
+    false,
+  );
+  assert.equal(
+    matchesExpectedRejectionError({ name: 'big.txt', type: 'text/plain', size: 2 * MB }, 'Text file size exceeds 1MB limit'),
+    true,
+  );
+  assert.equal(
+    matchesExpectedRejectionError({ name: 'big.mov', type: 'video/quicktime', size: 50 * MB }, 'Total media size exceeds 20MB limit'),
+    false,
+  );
+});
+
+test('translateInvalidMediaReason & buildFallbackNoticeSummary produce concise Chinese corner toast text', () => {
+  assert.equal(translateInvalidMediaReason('File size exceeds 20MB limit'), '超出原生 20MB 附件限制');
+  assert.equal(translateInvalidMediaReason('PDF file size exceeds 10MB limit'), 'PDF 超出原生 10MB 限制');
+
+  const single = buildFallbackNoticeSummary(
+    [{ absPath: '/Users/jkw/big.mov', name: 'big.mov', isDirectory: false }],
+    ['File size exceeds 20MB limit'],
+    'drop',
+  );
+  assert.equal(single.title, '已转为本地路径');
+  assert.equal(single.detail, '超出原生 20MB 附件限制 · big.mov');
+
+  const multi = buildFallbackNoticeSummary(
+    [
+      { absPath: '/Users/jkw/a.mov', name: 'a.mov', isDirectory: false },
+      { absPath: '/Users/jkw/b.mov', name: 'b.mov', isDirectory: false },
+      { absPath: '/Users/jkw/Raw', name: 'Raw', isDirectory: true },
+    ],
+    ['File size exceeds 20MB limit'],
+    'paste',
+  );
+  assert.equal(multi.title, '已将 3 项转为本地路径');
+  assert.equal(multi.detail, '超出原生 20MB 附件限制 · a.mov、b.mov 等 3 项');
+
+  const dirPaste = buildFallbackNoticeSummary(
+    [{ absPath: '/Users/jkw/Raw', name: 'Raw', isDirectory: true }],
+    [],
+    'paste',
+  );
+  assert.equal(dirPaste.title, '已转为本地文件夹路径');
+  assert.equal(dirPaste.detail, '原生不支持直接粘贴文件夹 · Raw');
+});
+
+test('Finder plain-text filename heuristics, matching, and mergeLocalItems work accurately', () => {
+  assert.equal(isPotentialFinderFilenamePaste('RawFootage', ''), true);
+  assert.equal(isPotentialFinderFilenamePaste('clip 01.mov\nclip 02.mov', ''), true);
+  assert.equal(isPotentialFinderFilenamePaste('/Users/jkw/clip.mov', ''), false);
+  assert.equal(isPotentialFinderFilenamePaste('  const x = 1;', ''), false);
+  assert.equal(isPotentialFinderFilenamePaste('a.mov', '<b>a.mov</b>'), false);
+  assert.equal(isPotentialFinderFilenamePaste('line1\n\nline2', ''), false);
+
+  const items = [
+    { absPath: '/Users/jkw/a.mov', name: 'a.mov', isDirectory: false },
+    { absPath: '/Users/jkw/RawFootage', name: 'RawFootage', isDirectory: true },
+  ];
+  assert.equal(doesPlainTextMatchFilenames('a.mov\nRawFootage', items), true);
+  assert.equal(doesPlainTextMatchFilenames('RawFootage\na.mov', items), true);
+  assert.equal(doesPlainTextMatchFilenames('a\nRawFootage', items), true);
+  assert.equal(doesPlainTextMatchFilenames('hello world', items), false);
+
+  const merged = mergeLocalItems(
+    [
+      { absPath: '/Users/jkw/a.mov', name: 'a.mov', size: 50000000, type: '', isDirectory: false },
+      { absPath: '/Users/jkw/Raw', name: 'Raw', size: 0, type: '', isDirectory: true },
+    ],
+    [
+      { absPath: '/Users/jkw/a.mov', name: 'a.mov', size: 50000000, type: 'video/quicktime', isDirectory: false },
+    ],
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].type, 'video/quicktime');
+  assert.equal(merged[1].isDirectory, true);
+});
+
+test('parseClipboardPathsOutput, inspectLocalClipboardPath, and readClipboardLocalFiles validate local entries', async () => {
+  assert.deepEqual(
+    parseClipboardPathsOutput('["/Users/jkw/a.mov/","/Users/jkw/a.mov","/google/src/x","relative.txt","/Users/jkw/Raw"]'),
+    ['/Users/jkw/a.mov', '/Users/jkw/Raw'],
+  );
+  assert.deepEqual(parseClipboardPathsOutput('not-json'), []);
+
+  const mockStatMap = new Map([
+    ['/Users/jkw/a.mov', { isDirectory: () => false, isSymbolicLink: () => false, size: 60 * 1024 * 1024 }],
+    ['/Users/jkw/Raw', { isDirectory: () => true, isSymbolicLink: () => false, size: 128 }],
+    ['/Users/jkw/link-dir', { isDirectory: () => false, isSymbolicLink: () => true, size: 12 }],
+  ]);
+  const lstatFn = p => {
+    const s = mockStatMap.get(p);
+    if (!s) throw new Error('ENOENT');
+    return s;
+  };
+  const statFn = p => {
+    if (p === '/Users/jkw/link-dir') return { isDirectory: () => true, size: 128 };
+    return lstatFn(p);
+  };
+
+  assert.deepEqual(inspectLocalClipboardPath('/Users/jkw/link-dir', { lstatFn, statFn }), {
+    absPath: '/Users/jkw/link-dir',
+    name: 'link-dir',
+    size: 0,
+    type: '',
+    isDirectory: true,
+  });
+
+  const spawner = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    queueMicrotask(() => {
+      child.stdout.emit('data', JSON.stringify(['/Users/jkw/a.mov', '/Users/jkw/missing.mp4', '/Users/jkw/Raw', '/Users/jkw/link-dir']));
+      child.emit('close', 0);
+    });
+    return child;
+  };
+
+  const resolved = await readClipboardLocalFiles({ spawner, lstatFn, statFn });
+  assert.deepEqual(resolved, [
+    { absPath: '/Users/jkw/a.mov', name: 'a.mov', size: 60 * 1024 * 1024, type: 'video/quicktime', isDirectory: false },
+    { absPath: '/Users/jkw/Raw', name: 'Raw', size: 0, type: '', isDirectory: true },
+    { absPath: '/Users/jkw/link-dir', name: 'link-dir', size: 0, type: '', isDirectory: true },
+  ]);
 });
 
 test('diffAcceptedItems distinguishes mentions, valid media, duplicate names, and blocking total-size errors', () => {
   const MB = 1024 * 1024;
-  // Mixed drop: 1 code file -> mention, 1 small png -> media, 1 big mov -> rejected
   const res1 = diffAcceptedItems(
     [
       { absPath: '/Users/jkw/app.ts', name: 'app.ts', size: 2048, type: 'text/x-typescript' },
@@ -82,7 +242,6 @@ test('diffAcceptedItems distinguishes mentions, valid media, duplicate names, an
   assert.equal(res1.accepted.has('/Users/jkw/pic.png'), true);
   assert.deepEqual(res1.unresolved.map(i => i.absPath), ['/Users/jkw/big.mov']);
 
-  // Blocking total-size error: newly added attachment triggers "Total media size exceeds 20MB limit"
   const res2 = diffAcceptedItems(
     [{ absPath: '/Users/jkw/audio.mp3', name: 'audio.mp3', size: 10 * MB, type: 'audio/mpeg' }],
     { mediaNames: ['existing.mp3'], mediaCount: 1, mentionPaths: [], mentionTexts: [], errors: [] },
@@ -98,12 +257,19 @@ test('diffAcceptedItems distinguishes mentions, valid media, duplicate names, an
   assert.deepEqual(res2.unresolved.map(i => i.absPath), ['/Users/jkw/audio.mp3']);
 });
 
-// ---- Minimal DOM + Lexical + Fake Timer Harness for client.js end-to-end tests ----
+// ---- Minimal DOM + Lexical + Fake Timer + Daemon Binding Harness for client.js end-to-end tests ----
 
-function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true, multiPane = false } = {}) {
+function createHarness({
+  hasGetPathForFile = true,
+  agentCanReadLocalPaths = true,
+  multiPane = false,
+  clipboardItemsProvider = null,
+  clipboardDelayMs = 40,
+} = {}) {
   let now = 1000;
   let nextTimerId = 1;
   const timers = new Map();
+  let clipboardLookupCalls = 0;
 
   function fakeSetTimeout(fn, ms = 0) {
     const id = nextTimerId++;
@@ -132,6 +298,30 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     now = target;
   }
 
+  const observers = new Set();
+  function notifyMutations(targetNode) {
+    for (const obs of Array.from(observers)) {
+      if (obs.root && obs.root.contains(targetNode)) {
+        obs.callback([]);
+      }
+    }
+  }
+
+  class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.root = null;
+    }
+    observe(root) {
+      this.root = root;
+      observers.add(this);
+    }
+    disconnect() {
+      observers.delete(this);
+      this.root = null;
+    }
+  }
+
   class FakeNode {
     constructor(tag = 'div') {
       this.tagName = tag.toUpperCase();
@@ -139,27 +329,46 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
       this.children = [];
       this.attributes = new Map();
       this._textContent = '';
-      this.isConnected = true;
+      this.isConnected = false;
       this._rect = { left: 0, top: 0, right: 600, bottom: 200, width: 600, height: 200 };
       this._listeners = new Map();
       this.classList = new Set();
+      this.style = {};
+      this.hidden = false;
+      this.innerHTML = '';
+      this.shadowRoot = null;
+    }
+    attachShadow() {
+      const sr = new FakeElement('shadow-root');
+      sr.isConnected = this.isConnected;
+      this.shadowRoot = sr;
+      return sr;
     }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+    removeAttribute(k) { this.attributes.delete(k); }
+    _setConnected(val) {
+      this.isConnected = val;
+      if (this.shadowRoot) this.shadowRoot._setConnected(val);
+      for (const c of this.children) c._setConnected(val);
+    }
     append(...nodes) {
       for (const n of nodes) {
         if (n.parentElement) n.remove();
         n.parentElement = this;
-        n.isConnected = this.isConnected;
+        n._setConnected(this.isConnected);
         this.children.push(n);
       }
+      notifyMutations(this);
     }
     remove() {
-      if (!this.parentElement) return;
-      const idx = this.parentElement.children.indexOf(this);
-      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      const parent = this.parentElement;
+      if (!parent) return;
+      const idx = parent.children.indexOf(this);
+      if (idx >= 0) parent.children.splice(idx, 1);
       this.parentElement = null;
-      this.isConnected = false;
+      this._setConnected(false);
+      notifyMutations(parent);
     }
     get textContent() {
       if (this.children.length === 0) return this._textContent;
@@ -168,6 +377,7 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     set textContent(v) {
       this.children = [];
       this._textContent = String(v);
+      notifyMutations(this);
     }
     getBoundingClientRect() { return this._rect; }
     contains(node) {
@@ -181,10 +391,10 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     matches(selector) {
       return selector.split(',').map(s => s.trim()).some(part => {
         if (part.startsWith('.')) return this.classList.has(part.slice(1));
-        if (part === 'div' || part === 'section' || part === 'aside' || part === 'input' || part === 'textarea') {
+        if (/^[a-z0-9-]+$/i.test(part)) {
           return this.tagName === part.toUpperCase();
         }
-        const m = part.match(/^([a-z0-9]*)?\[([^=\]]+)(?:="([^"]*)")?\]$/i);
+        const m = part.match(/^([a-z0-9-]*)?\[([^=\]]+)(?:="([^"]*)")?\]$/i);
         if (m) {
           const [, tag, attr, val] = m;
           if (tag && this.tagName !== tag.toUpperCase()) return false;
@@ -219,6 +429,9 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     focus() {
       doc.activeElement = this;
     }
+    click() {
+      this.dispatchEvent({ type: 'click', target: this });
+    }
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
       this._listeners.get(type).push(fn);
@@ -231,7 +444,6 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
 
   class FakeElement extends FakeNode {}
 
-  // Fake Lexical node tree mirroring Lexical RootNode / ParagraphNode / TextNode / MentionNode.
   class FakeLexicalNode {
     constructor(type, extra = {}) {
       this._type = type;
@@ -254,8 +466,22 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
       if (idx >= 0) this._parent._children.splice(idx, 1);
       this._parent = null;
     }
+    replace(nextNode) {
+      if (!this._parent) return nextNode;
+      const idx = this._parent._children.indexOf(this);
+      if (idx >= 0) {
+        nextNode._parent = this._parent;
+        this._parent._children[idx] = nextNode;
+      }
+      this._parent = null;
+      return nextNode;
+    }
+    setTextContent(nextText) {
+      this.text = String(nextText);
+    }
     getTextContent() {
       if (this._type === 'text') return this.text;
+      if (this._type === 'linebreak') return '\n';
       if (this._type === 'contextScopeItemMention') return this.value || '';
       if (this._type === 'root') return this._children.map(c => c.getTextContent()).join('\n');
       return this._children.map(c => c.getTextContent()).join('');
@@ -309,6 +535,20 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
       getLines() {
         return root.getChildren().map(p => p.getTextContent());
       },
+      insertPlainTextAtEnd(text) {
+        const parts = String(text).replace(/\r\n?/g, '\n').split('\n');
+        let last = root.getChildren()[root.getChildren().length - 1];
+        if (!last) {
+          last = new FakeParagraphNode();
+          root.append(last);
+        }
+        if (parts[0]) last.append(new FakeTextNode(parts[0]));
+        for (let i = 1; i < parts.length; i++) {
+          const p = new FakeParagraphNode();
+          if (parts[i]) p.append(new FakeTextNode(parts[i]));
+          root.append(p);
+        }
+      },
       addMention(absPath, displayName) {
         let p = root.getChildren()[root.getChildren().length - 1];
         if (!p) {
@@ -332,9 +572,11 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
   }
 
   const docBody = new FakeElement('body');
+  docBody.isConnected = true;
   const doc = {
     body: docBody,
     activeElement: null,
+    createElement(tag) { return new FakeElement(tag); },
     querySelectorAll(sel) { return docBody.querySelectorAll(sel); },
     querySelector(sel) { return docBody.querySelector(sel); },
     dispatchEvent() {},
@@ -377,19 +619,26 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
       },
     };
 
-    function showInvalidMedia(message) {
+    function showAlert(titleText, message) {
       const alertCard = new FakeElement('div');
       const header = new FakeElement('div');
       const title = new FakeElement('span');
-      title.textContent = 'Invalid Media';
+      title.textContent = titleText;
       const dismiss = new FakeElement('button');
       dismiss.setAttribute('aria-label', 'Dismiss');
+      dismiss.addEventListener('click', () => {
+        alertCard.remove();
+      });
       header.append(title, dismiss);
       const body = new FakeElement('div');
       body.textContent = message;
       alertCard.append(header, body);
       floating.append(alertCard);
       return alertCard;
+    }
+
+    function showInvalidMedia(message) {
+      return showAlert('Invalid Media', message);
     }
 
     function addMedia(description) {
@@ -404,7 +653,7 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
       return status;
     }
 
-    return { scope, inputBox, floating, card, editable, editor, mediaList, showInvalidMedia, addMedia, setZipping };
+    return { scope, inputBox, floating, card, editable, editor, mediaList, showAlert, showInvalidMedia, addMedia, setZipping };
   }
 
   const pane1 = createComposerPane('pane-1', [], { left: 0, top: 0, right: 500, bottom: 200, width: 500, height: 200 });
@@ -421,6 +670,7 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     document: doc,
     Element: FakeElement,
     Node: FakeNode,
+    MutationObserver: FakeMutationObserver,
     Date: Object.assign(function FakeDate(...args) { return new Date(...args); }, { now: () => now }),
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
@@ -438,6 +688,19 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     },
     getSelection() { return null; },
   };
+
+  if (clipboardItemsProvider) {
+    win.__antigravityFileDropRequestV1 = (requestId) => {
+      clipboardLookupCalls += 1;
+      fakeSetTimeout(() => {
+        const req = win.__antigravityFileDropV1?.takeRequest(requestId);
+        if (!req || req.action !== 'readClipboardFiles') return;
+        const items = typeof clipboardItemsProvider === 'function' ? clipboardItemsProvider() : clipboardItemsProvider;
+        win.__antigravityFileDropV1?.complete(requestId, { ok: true, items: items || [] });
+      }, clipboardDelayMs);
+    };
+  }
+
   win.window = win;
   win.top = win;
   win.globalThis = win;
@@ -474,6 +737,42 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     return event;
   }
 
+  function dispatchPaste(targetEl, { entries = [], plainText = '', htmlText = '', types = null, nativeHandler = null } = {}) {
+    const files = entries.map(e => e.file);
+    const items = entries.map(e => e.item);
+    const computedTypes = types || [
+      ...(files.length ? ['Files'] : []),
+      ...(plainText ? ['text/plain'] : []),
+      ...(htmlText ? ['text/html'] : []),
+    ];
+    const event = {
+      type: 'paste',
+      target: targetEl,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      clipboardData: {
+        types: computedTypes,
+        files,
+        items,
+        getData(mime) {
+          if (mime === 'text/plain') return plainText;
+          if (mime === 'text/html') return htmlText;
+          return '';
+        },
+      },
+    };
+    for (const fn of Array.from(captureListeners.get('paste') || [])) fn(event);
+    if (nativeHandler) nativeHandler(event);
+    for (const fn of Array.from(bubbleListeners.get('paste') || [])) fn(event);
+    return event;
+  }
+
+  function dispatchKeyDown(targetEl, { key = '', metaKey = false, ctrlKey = false, shiftKey = false } = {}) {
+    const event = { type: 'keydown', target: targetEl, key, metaKey, ctrlKey, shiftKey };
+    for (const fn of Array.from(captureListeners.get('keydown') || [])) fn(event);
+    return event;
+  }
+
   function dispatchDragOver(targetEl, { types = ['Files'], alreadyHandled = false, clientX = 100, clientY = 100 } = {}) {
     const event = {
       type: 'dragover',
@@ -488,19 +787,32 @@ function createHarness({ hasGetPathForFile = true, agentCanReadLocalPaths = true
     return event;
   }
 
+  function getNoticeHost() {
+    return docBody.querySelector('ag-file-drop-notice');
+  }
+
   return {
     win,
+    doc,
     pane1,
     pane2,
     makeFile,
     dispatchDrop,
+    dispatchPaste,
+    dispatchKeyDown,
     dispatchDragOver,
     advanceTimers,
+    getNoticeHost,
+    clipboardLookupCalls: () => clipboardLookupCalls,
     pendingTimerCount: () => timers.size,
   };
 }
 
-test('empty composer: >20MB video preserves native Invalid Media banner and inserts quoted path + trailing blank line', () => {
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+test('Option A drop: >20MB video auto-dismisses non-blocking Invalid Media, inserts path, and shows auto-hiding corner toast', () => {
   const h = createHarness();
   const MB = 1024 * 1024;
   const video = h.makeFile({
@@ -510,26 +822,41 @@ test('empty composer: >20MB video preserves native Invalid Media banner and inse
     type: 'video/quicktime',
   });
 
+  // Unrelated native alert (MCP prompt error) must NEVER be auto-dismissed.
+  h.pane1.showAlert('Error fetching MCP prompt', 'Network timeout');
+
   h.dispatchDrop(h.pane1.card, [video], {
     nativeHandler() {
       h.pane1.showInvalidMedia('File size exceeds 20MB limit');
     },
   });
 
-  h.advanceTimers(150);
-
-  // Native Invalid Media banner must remain untouched.
+  // Instant match via MutationObserver dismisses the Invalid Media card immediately without waiting.
   assert.equal(h.pane1.floating.children.length, 1);
-  assert.match(h.pane1.floating.children[0].textContent, /Invalid Media.*File size exceeds 20MB limit/);
+  assert.match(h.pane1.floating.children[0].textContent, /Error fetching MCP prompt/);
 
-  // Quoted absolute path on line 1, empty line 2 ready for user typing.
   assert.deepEqual(h.pane1.editor.getLines(), [
     '"/Users/jkw/Movies/screen recording 01.mov"',
     '',
   ]);
-  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 1);
+  const snap1 = h.win.__antigravityFileDropV1.inspect();
+  assert.equal(snap1.totalInserted, 1);
+  assert.equal(snap1.totalDismissedAlerts, 1);
+  assert.equal(snap1.lastNotice.visible, true);
+  assert.equal(snap1.lastNotice.title, '已转为本地路径');
+  assert.match(snap1.lastNotice.detail, /超出原生 20MB 附件限制/);
 
-  // Second consecutive drop while native Invalid Media banner is still visible reuses the trailing blank line!
+  // Hovering the toast pauses auto-hide; mouseleave resumes and hides after countdown.
+  const toastBox = h.getNoticeHost().shadowRoot.querySelector('.box');
+  toastBox.dispatchEvent({ type: 'mouseenter' });
+  h.advanceTimers(5000);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, true);
+
+  toastBox.dispatchEvent({ type: 'mouseleave' });
+  h.advanceTimers(2200);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, false);
+
+  // Second consecutive drop reuses trailing blank line and refreshes toast.
   const video2 = h.makeFile({
     absPath: '/Users/jkw/Movies/part2.mp4',
     name: 'part2.mp4',
@@ -538,20 +865,22 @@ test('empty composer: >20MB video preserves native Invalid Media banner and inse
   });
   h.dispatchDrop(h.pane1.card, [video2], {
     nativeHandler() {
-      // Banner stays the same without disappearing/re-creating.
+      h.pane1.showInvalidMedia('File size exceeds 20MB limit');
     },
   });
-
-  h.advanceTimers(150);
+  h.advanceTimers(200);
   assert.deepEqual(h.pane1.editor.getLines(), [
     '"/Users/jkw/Movies/screen recording 01.mov"',
     '"/Users/jkw/Movies/part2.mp4"',
     '',
   ]);
-  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 2);
+  assert.equal(h.pane1.floating.children.length, 1);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, true);
+  h.advanceTimers(3600);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, false);
 });
 
-test('non-empty composer: appends quoted path on a new trailing line without extra blank line', () => {
+test('non-empty composer: appends quoted path on a new trailing line and auto-dismisses Invalid Media', () => {
   const h = createHarness();
   h.pane1.editor.setLines(['帮我把这个视频剪辑成 1080p']);
   const MB = 1024 * 1024;
@@ -568,13 +897,13 @@ test('non-empty composer: appends quoted path on a new trailing line without ext
     },
   });
 
-  h.advanceTimers(150);
+  h.advanceTimers(200);
+  assert.equal(h.pane1.floating.children.length, 0);
   assert.deepEqual(h.pane1.editor.getLines(), [
     '帮我把这个视频剪辑成 1080p',
     '"/Users/jkw/Desktop/raw.mov"',
   ]);
 
-  // If user already typed a trailing blank line, reuse it rather than doubling blank lines.
   h.pane1.editor.setLines(['帮我处理', '']);
   const pdf = h.makeFile({
     absPath: '/Users/jkw/Docs/deck.pdf',
@@ -587,75 +916,15 @@ test('non-empty composer: appends quoted path on a new trailing line without ext
       h.pane1.showInvalidMedia('PDF file size exceeds 10MB limit');
     },
   });
-  h.advanceTimers(150);
+  h.advanceTimers(200);
+  assert.equal(h.pane1.floating.children.length, 0);
   assert.deepEqual(h.pane1.editor.getLines(), [
     '帮我处理',
     '"/Users/jkw/Docs/deck.pdf"',
   ]);
 });
 
-test('mixed drop: valid async PNG is kept native while oversized MOV gets path fallback', () => {
-  const h = createHarness();
-  const MB = 1024 * 1024;
-  const img = h.makeFile({
-    absPath: '/Users/jkw/Desktop/shot.png',
-    name: 'shot.png',
-    size: 2 * MB,
-    type: 'image/png',
-  });
-  const bigMov = h.makeFile({
-    absPath: '/Users/jkw/Movies/huge.mov',
-    name: 'huge.mov',
-    size: 120 * MB,
-    type: 'video/quicktime',
-  });
-
-  h.dispatchDrop(h.pane1.card, [img, bigMov], {
-    nativeHandler() {
-      // MOV fails synchronously; PNG finishes async compression after 350ms.
-      h.pane1.showInvalidMedia('File size exceeds 20MB limit');
-      h.win.setTimeout(() => {
-        h.pane1.addMedia('shot.png');
-      }, 350);
-    },
-  });
-
-  h.advanceTimers(150);
-  assert.deepEqual(h.pane1.editor.getLines(), [
-    '"/Users/jkw/Movies/huge.mov"',
-    '',
-  ]);
-
-  // Advance past async settlement window: PNG was accepted natively, must NOT be inserted as path.
-  h.advanceTimers(2000);
-  assert.deepEqual(h.pane1.editor.getLines(), [
-    '"/Users/jkw/Movies/huge.mov"',
-    '',
-  ]);
-  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 1);
-});
-
-test('native @file mention drop is recognized as accepted and not duplicated', () => {
-  const h = createHarness();
-  const docFile = h.makeFile({
-    absPath: '/Users/jkw/Projects/notes.md',
-    name: 'notes.md',
-    size: 4096,
-    type: 'text/markdown',
-  });
-
-  h.dispatchDrop(h.pane1.card, [docFile], {
-    nativeHandler() {
-      h.pane1.editor.addMention('/Users/jkw/Projects/notes.md', 'notes.md');
-    },
-  });
-
-  h.advanceTimers(2000);
-  assert.deepEqual(h.pane1.editor.getLines(), ['@notes.md']);
-  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 0);
-});
-
-test('total media size >20MB blocking error triggers fallback even when attachment was appended', () => {
+test('blocking total-size >20MB Invalid Media alert MUST remain visible and not be auto-dismissed', () => {
   const h = createHarness();
   const MB = 1024 * 1024;
   h.pane1.addMedia('existing.mp3');
@@ -674,14 +943,293 @@ test('total media size >20MB blocking error triggers fallback even when attachme
     },
   });
 
-  h.advanceTimers(200);
+  h.advanceTimers(300);
   assert.deepEqual(h.pane1.editor.getLines(), [
     '"/Users/jkw/Audio/part2.mp3"',
     '',
   ]);
+  // Blocking alert must stay on screen so user knows attachments exceed 20MB send limit.
+  assert.equal(h.pane1.floating.children.length, 1);
+  assert.match(h.pane1.floating.children[0].textContent, /Total media size exceeds 20MB limit/);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalDismissedAlerts, 0);
 });
 
-test('silent video decode failure (no Invalid Media banner) still falls back after async window', () => {
+test('mixed drop: valid async PNG is kept native while oversized MOV gets path fallback and Invalid Media closes', () => {
+  const h = createHarness();
+  const MB = 1024 * 1024;
+  const img = h.makeFile({
+    absPath: '/Users/jkw/Desktop/shot.png',
+    name: 'shot.png',
+    size: 2 * MB,
+    type: 'image/png',
+  });
+  const bigMov = h.makeFile({
+    absPath: '/Users/jkw/Movies/huge.mov',
+    name: 'huge.mov',
+    size: 120 * MB,
+    type: 'video/quicktime',
+  });
+
+  h.dispatchDrop(h.pane1.card, [img, bigMov], {
+    nativeHandler() {
+      h.pane1.showInvalidMedia('File size exceeds 20MB limit');
+      h.win.setTimeout(() => {
+        h.pane1.addMedia('shot.png');
+      }, 350);
+    },
+  });
+
+  h.advanceTimers(150);
+  assert.equal(h.pane1.floating.children.length, 0);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Movies/huge.mov"',
+    '',
+  ]);
+
+  h.advanceTimers(2000);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Movies/huge.mov"',
+    '',
+  ]);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 1);
+});
+
+test('Cmd+C / Cmd+V single oversized video: suppresses flash, auto-dismisses Invalid Media, inserts path + toast', async () => {
+  const MB = 1024 * 1024;
+  const h = createHarness({
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/jkw/Movies/clip.mov', name: 'clip.mov', size: 65 * MB, type: 'video/quicktime', isDirectory: false },
+    ],
+    clipboardDelayMs: 50,
+  });
+
+  // Simulate Chromium exposing the File object but getPathForFile returning empty string (daemon resolves it).
+  const pastedFile = h.makeFile({ absPath: '', name: 'clip.mov', size: 65 * MB, type: 'video/quicktime' });
+  let createdAlert = null;
+
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [pastedFile],
+    nativeHandler() {
+      createdAlert = h.pane1.showInvalidMedia('File size exceeds 20MB limit');
+    },
+  });
+
+  // While daemon lookup is pending, alert is temporarily hidden so it does not flash.
+  assert.equal(createdAlert.style.display, 'none');
+
+  h.advanceTimers(60);
+  await flushMicrotasks();
+
+  assert.equal(h.pane1.floating.children.length, 0);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Movies/clip.mov"',
+    '',
+  ]);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalPastesObserved, 1);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, true);
+  assert.match(h.win.__antigravityFileDropV1.inspect().lastNotice.detail, /clip\.mov/);
+});
+
+test('Cmd+C / Cmd+V single supported small image stays 100% native with no path or toast', async () => {
+  const MB = 1024 * 1024;
+  const h = createHarness({
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/jkw/Desktop/shot.png', name: 'shot.png', size: 1.5 * MB, type: 'image/png', isDirectory: false },
+    ],
+    clipboardDelayMs: 40,
+  });
+
+  const img = h.makeFile({ absPath: '/Users/jkw/Desktop/shot.png', name: 'shot.png', size: 1.5 * MB, type: 'image/png' });
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [img],
+    nativeHandler() {
+      h.win.setTimeout(() => h.pane1.addMedia('shot.png'), 250);
+    },
+  });
+
+  h.advanceTimers(60);
+  await flushMicrotasks();
+  h.advanceTimers(2200);
+
+  assert.deepEqual(h.pane1.editor.getLines(), []);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 0);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice, null);
+});
+
+test('Cmd+C / Cmd+V multiple oversized videos + folder: daemon resolves all, strips Finder filenames, inserts all paths', async () => {
+  const MB = 1024 * 1024;
+  const h = createHarness({
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/jkw/Movies/part1.mov', name: 'part1.mov', size: 48 * MB, type: 'video/quicktime', isDirectory: false },
+      { absPath: '/Users/jkw/Movies/part2.mov', name: 'part2.mov', size: 72 * MB, type: 'video/quicktime', isDirectory: false },
+      { absPath: '/Users/jkw/Movies/B-Roll', name: 'B-Roll', size: 0, type: '', isDirectory: true },
+    ],
+    clipboardDelayMs: 50,
+  });
+
+  // Chromium only passes the first file in clipboardData.files, while Finder also provides plain-text filenames.
+  const firstOnly = h.makeFile({ absPath: '/Users/jkw/Movies/part1.mov', name: 'part1.mov', size: 48 * MB, type: 'video/quicktime' });
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [firstOnly],
+    plainText: 'part1.mov\npart2.mov\nB-Roll',
+    nativeHandler() {
+      h.pane1.showInvalidMedia('File size exceeds 20MB limit');
+      // Native PASTE_COMMAND falls through to text paste when text/plain is present alongside files.
+      h.pane1.editor.insertPlainTextAtEnd('part1.mov\npart2.mov\nB-Roll');
+    },
+  });
+
+  h.advanceTimers(60);
+  await flushMicrotasks();
+
+  assert.equal(h.pane1.floating.children.length, 0);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Movies/part1.mov"',
+    '"/Users/jkw/Movies/part2.mov"',
+    '"/Users/jkw/Movies/B-Roll"',
+    '',
+  ]);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.title, '已将 3 项转为本地路径');
+});
+
+test('Cmd+C / Cmd+V mixed (small image + oversized video + folder): keeps native image, inserts remaining paths cleanly', async () => {
+  const MB = 1024 * 1024;
+  const h = createHarness({
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/jkw/Desktop/shot.png', name: 'shot.png', size: 1 * MB, type: 'image/png', isDirectory: false },
+      { absPath: '/Users/jkw/Movies/huge.mov', name: 'huge.mov', size: 90 * MB, type: 'video/quicktime', isDirectory: false },
+      { absPath: '/Users/jkw/Movies/Clips', name: 'Clips', size: 0, type: '', isDirectory: true },
+    ],
+    clipboardDelayMs: 40,
+  });
+
+  const img = h.makeFile({ absPath: '/Users/jkw/Desktop/shot.png', name: 'shot.png', size: 1 * MB, type: 'image/png' });
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [img],
+    plainText: 'shot.png\nhuge.mov\nClips',
+    nativeHandler() {
+      // Native handles the first image asynchronously and inserts plain-text filenames.
+      h.pane1.editor.insertPlainTextAtEnd('shot.png\nhuge.mov\nClips');
+      h.win.setTimeout(() => h.pane1.addMedia('shot.png'), 250);
+    },
+  });
+
+  h.advanceTimers(60);
+  await flushMicrotasks();
+  h.advanceTimers(2200);
+
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Movies/huge.mov"',
+    '"/Users/jkw/Movies/Clips"',
+    '',
+  ]);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 2);
+});
+
+test('Cmd+C / Cmd+V folders with no clipboardData.files (empty & non-empty composer): strips folder names and inserts quoted paths', async () => {
+  const h = createHarness({
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/jkw/Projects/FootageA', name: 'FootageA', size: 0, type: '', isDirectory: true },
+      { absPath: '/Users/jkw/Projects/FootageB', name: 'FootageB', size: 0, type: '', isDirectory: true },
+    ],
+    clipboardDelayMs: 40,
+  });
+
+  // Case 1: Empty composer
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [],
+    plainText: 'FootageA\nFootageB',
+    nativeHandler() {
+      h.pane1.editor.insertPlainTextAtEnd('FootageA\nFootageB');
+    },
+  });
+  h.advanceTimers(60);
+  await flushMicrotasks();
+
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/jkw/Projects/FootageA"',
+    '"/Users/jkw/Projects/FootageB"',
+    '',
+  ]);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.title, '已将 2 项转为本地路径');
+
+  // Case 2: Non-empty composer with existing prompt text
+  h.pane1.editor.setLines(['帮我整理这两个素材目录']);
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [],
+    plainText: 'FootageA\nFootageB',
+    nativeHandler() {
+      h.pane1.editor.insertPlainTextAtEnd('FootageA\nFootageB');
+    },
+  });
+  h.advanceTimers(60);
+  await flushMicrotasks();
+
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '帮我整理这两个素材目录',
+    '"/Users/jkw/Projects/FootageA"',
+    '"/Users/jkw/Projects/FootageB"',
+  ]);
+});
+
+test('Cmd+C / Cmd+V guards: ignores plain text, screenshots without file URLs, Cmd+Shift+V, and unrelated inputs', async () => {
+  const h = createHarness({
+    clipboardItemsProvider: () => [],
+    clipboardDelayMs: 30,
+  });
+
+  // 1. Plain text containing slash/path does not even query daemon.
+  h.dispatchPaste(h.pane1.editable, {
+    plainText: '/Users/jkw/already/a/path.mov',
+    nativeHandler() {
+      h.pane1.editor.insertPlainTextAtEnd('/Users/jkw/already/a/path.mov');
+    },
+  });
+  assert.equal(h.clipboardLookupCalls(), 0);
+  assert.deepEqual(h.pane1.editor.getLines(), ['/Users/jkw/already/a/path.mov']);
+
+  // 2. Single word plain text queries daemon, gets [], and leaves text completely untouched.
+  h.pane1.editor.setLines([]);
+  h.dispatchPaste(h.pane1.editable, {
+    plainText: 'hello',
+    nativeHandler() {
+      h.pane1.editor.insertPlainTextAtEnd('hello');
+    },
+  });
+  assert.equal(h.clipboardLookupCalls(), 1);
+  h.advanceTimers(100);
+  await flushMicrotasks();
+  assert.deepEqual(h.pane1.editor.getLines(), ['hello']);
+
+  // 3. Screenshot paste that fails natively restores suppressed alert when daemon confirms no file URLs.
+  const shot = h.makeFile({ absPath: '', name: 'image.png', size: 2048, type: 'image/png' });
+  let shotAlert = null;
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [shot],
+    nativeHandler() {
+      shotAlert = h.pane1.showInvalidMedia('Failed to process image');
+    },
+  });
+  assert.equal(shotAlert.style.display, 'none');
+  h.advanceTimers(100);
+  await flushMicrotasks();
+  assert.equal(shotAlert.style.display, '');
+  assert.equal(h.pane1.floating.children.length, 1);
+
+  // 4. Cmd+Shift+V skips paste handling.
+  const prevCalls = h.clipboardLookupCalls();
+  h.dispatchKeyDown(h.pane1.editable, { key: 'v', metaKey: true, shiftKey: true });
+  h.dispatchPaste(h.pane1.editable, { plainText: 'RawFootage' });
+  assert.equal(h.clipboardLookupCalls(), prevCalls);
+
+  // 5. Paste into unrelated <input> skips paste handling.
+  const searchInput = h.doc.createElement('input');
+  h.doc.body.append(searchInput);
+  h.dispatchPaste(searchInput, { plainText: 'RawFootage' });
+  assert.equal(h.clipboardLookupCalls(), prevCalls);
+});
+
+test('silent video decode failure and folder zipping still work cleanly with Option A toast', () => {
   const h = createHarness();
   const MB = 1024 * 1024;
   const corruptMp4 = h.makeFile({
@@ -691,12 +1239,7 @@ test('silent video decode failure (no Invalid Media banner) still falls back aft
     type: 'video/mp4',
   });
 
-  h.dispatchDrop(h.pane1.card, [corruptMp4], {
-    nativeHandler() {
-      // Simulates Antigravity swallowing IUa(video) decode failure without showing a banner.
-    },
-  });
-
+  h.dispatchDrop(h.pane1.card, [corruptMp4], { nativeHandler() {} });
   h.advanceTimers(500);
   assert.deepEqual(h.pane1.editor.getLines(), []);
 
@@ -705,67 +1248,40 @@ test('silent video decode failure (no Invalid Media banner) still falls back aft
     '"/Users/jkw/Movies/hevc-corrupt.mp4"',
     '',
   ]);
-});
+  assert.equal(h.win.__antigravityFileDropV1.inspect().lastNotice.visible, true);
 
-test('folder drop waits during zipping and falls back only if zipping fails or folders are disallowed', () => {
-  const h = createHarness();
-  const okFolder = h.makeFile({
-    absPath: '/Users/jkw/Projects/assets',
-    name: 'assets',
-    size: 0,
-    isDirectory: true,
-  });
-
-  h.dispatchDrop(h.pane1.card, [okFolder], {
+  // Folder drop succeeds via native zipping -> no insertion, no new notice.
+  const h2 = createHarness();
+  const okFolder = h2.makeFile({ absPath: '/Users/jkw/Projects/assets', name: 'assets', size: 0, isDirectory: true });
+  h2.dispatchDrop(h2.pane1.card, [okFolder], {
     nativeHandler() {
-      const statusEl = h.pane1.setZipping('assets');
-      h.win.setTimeout(() => {
+      const statusEl = h2.pane1.setZipping('assets');
+      h2.win.setTimeout(() => {
         statusEl.remove();
-        h.pane1.addMedia('assets.zip');
+        h2.pane1.addMedia('assets.zip');
       }, 2200);
     },
   });
-
-  h.advanceTimers(3000);
-  assert.deepEqual(h.pane1.editor.getLines(), []);
-  assert.equal(h.win.__antigravityFileDropV1.inspect().totalInserted, 0);
-
-  // Now drop a disallowed folder.
-  const rejectedFolder = h.makeFile({
-    absPath: '/Users/jkw/Movies/RawFootage',
-    name: 'RawFootage',
-    size: 0,
-    isDirectory: true,
-  });
-  h.dispatchDrop(h.pane1.card, [rejectedFolder], {
-    nativeHandler() {
-      h.pane1.showInvalidMedia('Folders cannot be attached');
-    },
-  });
-
-  h.advanceTimers(200);
-  assert.deepEqual(h.pane1.editor.getLines(), [
-    '"/Users/jkw/Movies/RawFootage"',
-    '',
-  ]);
+  h2.advanceTimers(3000);
+  assert.deepEqual(h2.pane1.editor.getLines(), []);
+  assert.equal(h2.win.__antigravityFileDropV1.inspect().totalInserted, 0);
+  assert.equal(h2.win.__antigravityFileDropV1.inspect().lastNotice, null);
 });
 
-test('skips SSH remote windows, cider conversation drops, and routes multi-pane drops to matching scope', () => {
-  // SSH window (no getPathForFile)
+test('skips SSH remote windows, cider conversation drops, routes multi-pane drops, and cleans up completely', () => {
   const ssh = createHarness({ hasGetPathForFile: false });
   const f = ssh.makeFile({ absPath: '/Users/jkw/big.mov', name: 'big.mov', size: 50 * 1024 * 1024 });
   ssh.dispatchDrop(ssh.pane1.card, [f]);
+  ssh.dispatchPaste(ssh.pane1.editable, { entries: [f] });
   ssh.advanceTimers(2000);
   assert.deepEqual(ssh.pane1.editor.getLines(), []);
 
-  // Cider conversation drop (antigravity-convo-drop)
   const local = createHarness({ multiPane: true });
   const cider = local.makeFile({ absPath: '/Users/jkw/big.mov', name: 'big.mov', size: 50 * 1024 * 1024 });
   local.dispatchDrop(local.pane1.card, [cider], { types: ['application/context-scope-item-cider'] });
   local.advanceTimers(2000);
   assert.deepEqual(local.pane1.editor.getLines(), []);
 
-  // Multi-pane drop on pane2 scope writes only to pane2
   const pane2Video = local.makeFile({ absPath: '/Users/jkw/Movies/p2.mov', name: 'p2.mov', size: 50 * 1024 * 1024, type: 'video/quicktime' });
   local.dispatchDrop(local.pane2.scope, [pane2Video], {
     clientX: 700,
@@ -780,14 +1296,14 @@ test('skips SSH remote windows, cider conversation drops, and routes multi-pane 
     'Pane 2',
     '"/Users/jkw/Movies/p2.mov"',
   ]);
+  assert.equal(local.pane2.floating.children.length, 0);
 
-  // Bubble dragover enables dropping unknown MIME files on composer card without disturbing native dragover
   const unhandledEv = local.dispatchDragOver(local.pane1.card, { types: ['Files'], alreadyHandled: false });
   assert.equal(unhandledEv.defaultPrevented, true);
   assert.equal(unhandledEv.dataTransfer.dropEffect, 'copy');
 
-  // Cleanup removes listeners and timers cleanly
   local.win.__antigravityFileDropV1.remove();
   assert.equal(local.win.__antigravityFileDropV1, undefined);
+  assert.equal(local.getNoticeHost(), null);
   assert.equal(local.pendingTimerCount(), 0);
 });

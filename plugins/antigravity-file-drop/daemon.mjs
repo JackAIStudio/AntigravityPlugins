@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverHubs, installedVersion, isSupported } from './file-drop.mjs';
+import { discoverHubs, installedVersion, isSupported, isValidUuid, readClipboardLocalFiles } from './file-drop.mjs';
 
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = path.join(os.homedir(), '.gemini/antigravity');
 const appSupport = path.join(os.homedir(), 'Library/Application Support/Antigravity');
 const source = fs.readFileSync(path.join(sourceDir, 'client.js'), 'utf8');
 const sessions = new Map();
+const BINDING = '__antigravityFileDropRequestV1';
 const CLIENT = 'window.__antigravityFileDropV1';
 const log = text => console.log(`${new Date().toISOString()} ${text}`);
 let ticking = false;
@@ -16,7 +17,7 @@ let stopped = false;
 
 async function attach(target, hub) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
-  const session = { ws, hub, origin: new URL(target.url).origin, seq: 0, pending: new Map(), busy: false, scriptId: null };
+  const session = { ws, hub, origin: new URL(target.url).origin, seq: 0, pending: new Map(), contexts: new Set(), busy: false, scriptId: null };
   session.send = (method, params = {}) => new Promise((resolve, reject) => {
     if (ws.readyState !== WebSocket.OPEN) return reject(new Error('Disconnected'));
     const id = ++session.seq;
@@ -32,6 +33,15 @@ async function attach(target, hub) {
         clearTimeout(pending.timer);
         session.pending.delete(msg.id);
         msg.error ? pending.reject(new Error('Client protocol error')) : pending.resolve(msg.result);
+      }
+      if (msg.method === 'Runtime.executionContextCreated') {
+        const c = msg.params.context;
+        if (c.origin === session.origin && c.auxData?.isDefault) session.contexts.add(c.id);
+      }
+      if (msg.method === 'Runtime.executionContextDestroyed') session.contexts.delete(msg.params.executionContextId);
+      if (msg.method === 'Runtime.executionContextsCleared') session.contexts.clear();
+      if (msg.method === 'Runtime.bindingCalled' && msg.params.name === BINDING && session.contexts.has(msg.params.executionContextId) && isValidUuid(msg.params.payload || '')) {
+        void handleRequest(session, msg.params.payload, msg.params.executionContextId);
       }
     } catch {}
   });
@@ -49,16 +59,47 @@ async function attach(target, hub) {
   try {
     await session.send('Runtime.enable');
     await session.send('Page.enable');
+    await session.send('Runtime.addBinding', { name: BINDING });
     const guardedSource = `if(location.origin===${JSON.stringify(session.origin)}){${source}\n}`;
     session.scriptId = (await session.send('Page.addScriptToEvaluateOnNewDocument', { source: guardedSource })).identifier;
     await session.send('Runtime.evaluate', { expression: guardedSource });
     sessions.set(target.id, session);
-    log('Attached file drop fallback handler');
+    log('Attached file drop & paste fallback handler');
     return session;
   } catch (error) {
     ws.close();
     throw error;
   }
+}
+
+async function handleRequest(session, requestId, contextId) {
+  let result;
+  try {
+    const version = installedVersion();
+    if (!isSupported(version)) throw new Error(`当前 Antigravity 版本（${version || '未知'}）低于 2.32.0，暂不支持。`);
+    const read = await session.send('Runtime.evaluate', {
+      expression: `${CLIENT}?.takeRequest(${JSON.stringify(requestId)})`,
+      returnByValue: true,
+      contextId,
+    });
+    const request = read.result?.value;
+    if (!request || request.requestId !== requestId) return;
+    if (request.action !== 'readClipboardFiles') {
+      throw new Error('不支持的剪贴板请求类型。');
+    }
+    const items = await readClipboardLocalFiles();
+    result = { ok: true, items };
+    if (items.length > 0) {
+      log(`Resolved ${items.length} clipboard local item(s) for paste fallback`);
+    }
+  } catch (error) {
+    result = { ok: false, items: [], error: error?.message || '读取剪贴板本地文件失败。' };
+    log(`Clipboard file lookup failed: ${result.error}`);
+  }
+  await session.send('Runtime.evaluate', {
+    expression: `${CLIENT}?.complete(${JSON.stringify(requestId)},${JSON.stringify(result)})`,
+    contextId,
+  }).catch(() => {});
 }
 
 async function sync(session, version) {
@@ -126,6 +167,7 @@ async function shutdown() {
   for (const s of sessions.values()) {
     await s.send('Runtime.evaluate', { expression: `${CLIENT}?.remove()` }).catch(() => {});
     if (s.scriptId) await s.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: s.scriptId }).catch(() => {});
+    await s.send('Runtime.removeBinding', { name: BINDING }).catch(() => {});
     s.ws.close();
   }
   process.exit(0);
@@ -133,6 +175,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity File Drop 1.0.0 started; local only');
+log('Antigravity File Drop 1.1.0 started; local only');
 const timer = setInterval(tick, 2000);
 await tick();

@@ -1,6 +1,7 @@
 (() => {
   const KEY = '__antigravityFileDropV1';
-  const VERSION = '1.0.0';
+  const BINDING = '__antigravityFileDropRequestV1';
+  const VERSION = '1.1.0';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
@@ -67,13 +68,245 @@
   const ASYNC_SETTLE_MS = 1800;
   const ZIP_AFTER_END_MS = 450;
   const ZIP_MAX_WAIT_MS = 15000;
+  const CLIPBOARD_REQUEST_TIMEOUT_MS = 1200;
+  const NOTICE_DURATION_MS = 3200;
+  const NOTICE_FADE_MS = 180;
+  const POST_INSERT_ALERT_TAIL_MS = 260;
 
   let state = { supported: true, message: '' };
   let removed = false;
   let totalDropsObserved = 0;
+  let totalPastesObserved = 0;
   let totalInserted = 0;
+  let totalDismissedAlerts = 0;
   let lastInsertedPaths = [];
+  let lastNotice = null;
+  let lastShiftPasteAt = 0;
   const activeTransactions = new Set();
+  const pendingRequests = new Map();
+  const requestResolvers = new Map();
+  let requestCounter = 0;
+
+  // ---- Floating corner toast (Shadow DOM isolated) ----
+
+  function createNoticeController() {
+    if (typeof document?.createElement !== 'function') {
+      return {
+        show(title, detail) {
+          lastNotice = { title, detail, visible: true };
+        },
+        hide() {
+          if (lastNotice) lastNotice.visible = false;
+        },
+        isVisible: () => Boolean(lastNotice?.visible),
+        remove() {},
+      };
+    }
+
+    const host = document.createElement('ag-file-drop-notice');
+    host.setAttribute('data-ag-file-drop-notice', 'true');
+    if (host.style) {
+      host.style.cssText = 'position:fixed;right:20px;bottom:24px;z-index:2147483600;max-width:min(420px,calc(100vw - 40px));display:none;pointer-events:auto';
+    }
+
+    const useShadow = typeof host.attachShadow === 'function';
+    const root = useShadow ? host.attachShadow({ mode: 'open' }) : host;
+
+    if (useShadow) {
+      const style = document.createElement('style');
+      style.textContent = `
+        :host {
+          font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+          color: var(--foreground, #222);
+        }
+        .box {
+          background: var(--background, #fff);
+          border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+          border-radius: 12px;
+          box-shadow: 0 7px 28px rgba(0, 0, 0, 0.14);
+          padding: 10px 14px;
+          display: flex;
+          gap: 10px;
+          align-items: flex-start;
+          opacity: 0;
+          transform: translateY(6px);
+          transition: opacity ${NOTICE_FADE_MS}ms ease, transform ${NOTICE_FADE_MS}ms ease;
+        }
+        .box.visible {
+          opacity: 1;
+          transform: translateY(0);
+        }
+        .icon {
+          width: 16px;
+          height: 16px;
+          margin-top: 2px;
+          flex: 0 0 auto;
+          color: var(--primary, #2563eb);
+          opacity: 0.9;
+        }
+        .icon svg {
+          width: 16px;
+          height: 16px;
+          display: block;
+          fill: none;
+          stroke: currentColor;
+          stroke-width: 1.8;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
+        .body {
+          min-width: 0;
+          flex: 1 1 auto;
+        }
+        .title {
+          margin: 0 0 2px;
+          font-weight: 550;
+          font-size: 12.5px;
+        }
+        .detail {
+          margin: 0;
+          font-size: 12px;
+          line-height: 1.4;
+          opacity: 0.76;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+        .detail[hidden] {
+          display: none;
+        }
+        button {
+          font: inherit;
+          color: inherit;
+          background: none;
+          border: 0;
+          cursor: pointer;
+          opacity: 0.55;
+          font-size: 17px;
+          padding: 0;
+          line-height: 1;
+          flex: 0 0 auto;
+        }
+        button:hover {
+          opacity: 1;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .box {
+            transition: none;
+            transform: none;
+          }
+        }
+      `;
+      root.append(style);
+    }
+
+    const box = document.createElement('div');
+    if (box.classList?.add) box.classList.add('box');
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-live', 'polite');
+
+    const iconWrap = document.createElement('span');
+    if (iconWrap.classList?.add) iconWrap.classList.add('icon');
+    iconWrap.setAttribute('aria-hidden', 'true');
+    if ('innerHTML' in iconWrap) {
+      iconWrap.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 14l2 2 4-4"/></svg>';
+    }
+
+    const body = document.createElement('div');
+    if (body.classList?.add) body.classList.add('body');
+    const titleEl = document.createElement('p');
+    if (titleEl.classList?.add) titleEl.classList.add('title');
+    const detailEl = document.createElement('p');
+    if (detailEl.classList?.add) detailEl.classList.add('detail');
+    body.append(titleEl, detailEl);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('type', 'button');
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', '关闭路径插入提示');
+
+    box.append(iconWrap, body, closeBtn);
+    root.append(box);
+
+    let hideTimer = 0;
+    let fadeTimer = 0;
+    let hovered = false;
+    let visible = false;
+    let currentDuration = NOTICE_DURATION_MS;
+
+    const clearTimers = () => {
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = 0; }
+    };
+
+    const hideNow = () => {
+      clearTimers();
+      visible = false;
+      box.classList?.remove?.('visible');
+      if (host.style) host.style.display = 'none';
+      if (lastNotice) lastNotice = { ...lastNotice, visible: false };
+    };
+
+    const startHideCountdown = (ms) => {
+      clearTimers();
+      hideTimer = setTimeout(() => {
+        hideTimer = 0;
+        if (hovered || removed) return;
+        box.classList?.remove?.('visible');
+        fadeTimer = setTimeout(() => {
+          fadeTimer = 0;
+          if (hovered || removed) return;
+          visible = false;
+          if (host.style) host.style.display = 'none';
+          if (lastNotice) lastNotice = { ...lastNotice, visible: false };
+        }, NOTICE_FADE_MS);
+      }, ms);
+    };
+
+    closeBtn.addEventListener?.('click', hideNow);
+    box.addEventListener?.('mouseenter', () => {
+      hovered = true;
+      clearTimers();
+      if (visible) box.classList?.add?.('visible');
+    });
+    box.addEventListener?.('mouseleave', () => {
+      hovered = false;
+      if (visible && !removed) startHideCountdown(Math.min(currentDuration, 1800));
+    });
+
+    return {
+      show(title, detail = '', duration = NOTICE_DURATION_MS) {
+        if (removed || !title) return;
+        if (!host.isConnected && document.body) document.body.append(host);
+        titleEl.textContent = title;
+        if (detail) {
+          detailEl.textContent = detail;
+          detailEl.hidden = false;
+          detailEl.removeAttribute?.('hidden');
+        } else {
+          detailEl.textContent = '';
+          detailEl.hidden = true;
+          detailEl.setAttribute?.('hidden', '');
+        }
+        visible = true;
+        currentDuration = duration;
+        lastNotice = { title, detail, visible: true };
+        if (host.style) host.style.display = 'block';
+        box.classList?.add?.('visible');
+        if (!hovered) startHideCountdown(duration);
+      },
+      hide: hideNow,
+      isVisible: () => visible,
+      remove() {
+        clearTimers();
+        visible = false;
+        host.remove?.();
+      },
+    };
+  }
+
+  const notice = createNoticeController();
+
+  // ---- Pure helpers (mirrored with file-drop.mjs) ----
 
   function normalizeAbsolutePath(rawPath) {
     if (typeof rawPath !== 'string') return '';
@@ -136,10 +369,19 @@
     return false;
   }
 
-  function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachments = 5, afterErrors = [] } = {}) {
+  function isBlockingAttachmentErrorMessage(msg = '') {
+    return /total media size exceeds|videos must be at least 1 second long/i.test(String(msg));
+  }
+
+  function hasBlockingAttachmentError(errors = []) {
+    return errors.some(msg => isBlockingAttachmentErrorMessage(msg));
+  }
+
+  function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachments = 5, afterErrors = [], source = 'drop' } = {}) {
     if (!item) return false;
     const errorJoined = afterErrors.join('\n');
     if (item.isDirectory) {
+      if (source === 'paste') return true;
       return /folders cannot be attached|could not attach folder/i.test(errorJoined);
     }
     if (beforeMediaCount >= maxAttachments && /maximum number of attachments/i.test(errorJoined)) {
@@ -160,8 +402,186 @@
     return size > SIZE_LIMITS.GENERAL_BYTES;
   }
 
-  function hasBlockingAttachmentError(errors = []) {
-    return errors.some(msg => /total media size exceeds|videos must be at least 1 second long/i.test(String(msg)));
+  function matchesExpectedRejectionError(item, errorMsg = '') {
+    if (!item || !errorMsg || isBlockingAttachmentErrorMessage(errorMsg)) return false;
+    const msg = String(errorMsg);
+    if (/maximum number of attachments/i.test(msg)) return true;
+    if (item.isDirectory) {
+      return /folders cannot be attached|could not attach folder/i.test(msg);
+    }
+
+    const size = Number(item.size) || 0;
+    const mime = getBaseMime(item.type);
+    const ext = getExtension(item.name);
+
+    if (/pdf file size exceeds/i.test(msg)) return (mime === 'application/pdf' || ext === 'pdf') && size > SIZE_LIMITS.PDF_BYTES;
+    if (/document file size exceeds/i.test(msg)) return (DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)) && size > SIZE_LIMITS.DOCUMENT_BYTES;
+    if (/zip file size exceeds/i.test(msg)) return (ZIP_MIMES.has(mime) || ext === 'zip') && size > SIZE_LIMITS.ZIP_BYTES;
+    if (/text file size exceeds/i.test(msg)) return (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) && size > SIZE_LIMITS.TEXT_BYTES;
+    if (/audio file size exceeds/i.test(msg)) return (AUDIO_MIMES.has(mime) || mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) && size > SIZE_LIMITS.AUDIO_BYTES;
+    if (/file size exceeds 20mb/i.test(msg)) {
+      const isSpecific = (mime === 'application/pdf' || ext === 'pdf')
+        || DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)
+        || ZIP_MIMES.has(mime) || ext === 'zip'
+        || TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)
+        || AUDIO_MIMES.has(mime) || mime.startsWith('audio/') || AUDIO_EXTS.has(ext)
+        || INLINE_IMAGE_MIMES.has(mime);
+      return !isSpecific && size > SIZE_LIMITS.GENERAL_BYTES;
+    }
+    return false;
+  }
+
+  function translateInvalidMediaReason(rawMessage = '') {
+    const msg = String(rawMessage || '').trim();
+    if (!msg) return '';
+    if (/pdf file size exceeds/i.test(msg)) return 'PDF 超出原生 10MB 限制';
+    if (/document file size exceeds/i.test(msg)) return '文档超出原生 10MB 限制';
+    if (/text file size exceeds/i.test(msg)) return '文本超出原生 1MB 限制';
+    if (/audio file size exceeds/i.test(msg)) return '音频超出原生 20MB 限制';
+    if (/zip file size exceeds/i.test(msg)) return '压缩包超出原生 20MB 限制';
+    if (/file size exceeds 20mb/i.test(msg)) return '超出原生 20MB 附件限制';
+    if (/maximum number of attachments/i.test(msg)) return '已达原生附件数量上限';
+    if (/folders cannot be attached|could not attach folder/i.test(msg)) return '原生不支持直接附加文件夹';
+    if (/failed to attach file/i.test(msg)) return '原生无法直接附加该文件';
+    if (/failed to process image/i.test(msg)) return '原生处理图片失败';
+    if (/unsupported|not supported/i.test(msg)) return '原生暂不支持该文件格式';
+    return msg;
+  }
+
+  function buildFallbackNoticeSummary(items = [], errors = [], source = 'drop') {
+    const list = Array.isArray(items) ? items.filter(Boolean) : [];
+    if (!list.length) return null;
+
+    const count = list.length;
+    const allDirs = list.every(i => i.isDirectory);
+    const title = count === 1
+      ? (allDirs ? '已转为本地文件夹路径' : '已转为本地路径')
+      : `已将 ${count} 项转为本地路径`;
+
+    const translatedErrors = [];
+    for (const err of (errors || [])) {
+      if (isBlockingAttachmentErrorMessage(err)) continue;
+      const reason = translateInvalidMediaReason(err);
+      if (reason && !translatedErrors.includes(reason)) translatedErrors.push(reason);
+    }
+
+    let reason = translatedErrors[0] || '';
+    if (!reason) {
+      if (allDirs) {
+        reason = source === 'paste' ? '原生不支持直接粘贴文件夹' : '原生不支持直接附加文件夹';
+      } else if (source === 'paste') {
+        reason = '原生粘贴未接收，已自动写入路径';
+      } else {
+        reason = '原生未能直接附加，已自动写入路径';
+      }
+    }
+
+    const names = list.map(i => i.name || normalizeAbsolutePath(i.absPath).split('/').pop() || i.absPath).filter(Boolean);
+    const namePreview = names.length <= 2
+      ? names.join('、')
+      : `${names.slice(0, 2).join('、')} 等 ${names.length} 项`;
+
+    return {
+      title,
+      detail: namePreview ? `${reason} · ${namePreview}` : reason,
+    };
+  }
+
+  function isPotentialFinderFilenamePaste(plainText = '', htmlText = '') {
+    if (typeof htmlText === 'string' && htmlText.trim()) return false;
+    if (typeof plainText !== 'string') return false;
+    const normalized = plainText.replace(/\r\n?/g, '\n');
+    if (!normalized.trim() || normalized.length > 16384) return false;
+    const lines = normalized.split('\n');
+    if (lines.length === 0 || lines.length > 200) return false;
+    return lines.every(line =>
+      line.length > 0
+      && line.length <= 255
+      && !line.includes('/')
+      && !line.includes('\0')
+      && line.trim() === line);
+  }
+
+  function doesPlainTextMatchFilenames(plainText = '', items = []) {
+    if (typeof plainText !== 'string' || !plainText.trim() || !Array.isArray(items) || !items.length) return false;
+    const normalized = plainText.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+    if (!normalized) return false;
+    const lines = normalized.split('\n');
+    if (lines.length !== items.length) return false;
+
+    const expectedNames = items.map(item => {
+      const raw = String(item?.name || '').trim();
+      if (raw) return raw;
+      const norm = normalizeAbsolutePath(item?.absPath || '');
+      return norm === '/' ? '/' : norm.slice(norm.lastIndexOf('/') + 1);
+    });
+
+    const stripExt = (name) => {
+      const idx = name.lastIndexOf('.');
+      return idx > 0 ? name.slice(0, idx) : name;
+    };
+
+    const lineMatchesItem = (line, expected, isDirectory) => {
+      if (line === expected) return true;
+      if (!isDirectory && line === stripExt(expected)) return true;
+      return false;
+    };
+
+    if (lines.every((line, i) => lineMatchesItem(line, expectedNames[i], Boolean(items[i]?.isDirectory)))) {
+      return true;
+    }
+
+    const remaining = items.map((item, i) => ({
+      expected: expectedNames[i],
+      isDirectory: Boolean(item?.isDirectory),
+    }));
+    for (const line of lines) {
+      const idx = remaining.findIndex(r => lineMatchesItem(line, r.expected, r.isDirectory));
+      if (idx < 0) return false;
+      remaining.splice(idx, 1);
+    }
+    return remaining.length === 0;
+  }
+
+  function mergeLocalItems(primaryItems = [], secondaryItems = []) {
+    const byNorm = new Map();
+    const order = [];
+
+    const upsert = (item, preferDirectoryAndSize = false) => {
+      if (!item || typeof item.absPath !== 'string') return;
+      const norm = normalizeAbsolutePath(item.absPath);
+      if (!norm) return;
+      const fallbackName = norm === '/' ? '/' : norm.slice(norm.lastIndexOf('/') + 1);
+      const existing = byNorm.get(norm);
+      if (!existing) {
+        const next = {
+          absPath: item.absPath,
+          name: item.name || fallbackName,
+          size: Number(item.size) || 0,
+          type: String(item.type || ''),
+          isDirectory: Boolean(item.isDirectory),
+        };
+        byNorm.set(norm, next);
+        order.push(norm);
+        return;
+      }
+      if (preferDirectoryAndSize) {
+        if (typeof item.isDirectory === 'boolean') existing.isDirectory = item.isDirectory;
+        if (Number.isFinite(Number(item.size)) && (Number(item.size) > 0 || existing.isDirectory)) {
+          existing.size = Number(item.size);
+        }
+      } else if (item.isDirectory) {
+        existing.isDirectory = true;
+      }
+      if (!existing.type && item.type) existing.type = String(item.type);
+      if (!existing.name && item.name) existing.name = String(item.name);
+      if (!existing.size && Number(item.size) > 0) existing.size = Number(item.size);
+    };
+
+    for (const item of primaryItems) upsert(item, true);
+    for (const item of secondaryItems) upsert(item, false);
+
+    return order.map(norm => byNorm.get(norm));
   }
 
   function buildDeltaCounts(beforeList = [], afterList = []) {
@@ -191,7 +611,7 @@
     return true;
   }
 
-  function diffAcceptedItems(droppedItems = [], beforeSnap = {}, afterSnap = {}) {
+  function diffAcceptedItems(droppedItems = [], beforeSnap = {}, afterSnap = {}, { source = 'drop' } = {}) {
     const beforeMentionPaths = (beforeSnap.mentionPaths || []).map(normalizeAbsolutePath).filter(Boolean);
     const afterMentionPaths = (afterSnap.mentionPaths || []).map(normalizeAbsolutePath).filter(Boolean);
     const deltaMentionPaths = buildDeltaCounts(beforeMentionPaths, afterMentionPaths);
@@ -257,6 +677,7 @@
       const likelyRejected = predictLikelyRejected(item, {
         beforeMediaCount: beforeCount,
         afterErrors: afterSnap.errors || [],
+        source,
       });
       if (!blockingErrorActive && unmatchedMediaDelta > 0 && !likelyRejected) {
         accepted.add(item.absPath);
@@ -269,8 +690,62 @@
     return { accepted, unresolved, blockingErrorActive };
   }
 
+  // ---- Local path & daemon clipboard bridge ----
+
   function hasLocalPathApi() {
     return typeof window.electronNative?.getPathForFile === 'function';
+  }
+
+  function hasClipboardBinding() {
+    return typeof window[BINDING] === 'function';
+  }
+
+  function createRequestId() {
+    try {
+      if (typeof window.crypto?.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+    } catch {}
+    const hex = (n, len) => Math.floor(n).toString(16).padStart(len, '0').slice(-len);
+    const seed = (Date.now() ^ (++requestCounter * 2654435761)) >>> 0;
+    const rand = () => Math.floor(Math.random() * 0xffffffff);
+    return [
+      hex(seed, 8),
+      hex(rand(), 4),
+      `4${hex(rand(), 3)}`,
+      `${(8 + (rand() & 3)).toString(16)}${hex(rand(), 3)}`,
+      `${hex(rand(), 8)}${hex(rand(), 4)}`,
+    ].join('-');
+  }
+
+  function requestClipboardFilesFromDaemon() {
+    if (removed || !hasClipboardBinding()) return Promise.resolve([]);
+    const requestId = createRequestId();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        resolve([]);
+      }, CLIPBOARD_REQUEST_TIMEOUT_MS);
+
+      pendingRequests.set(requestId, { requestId, action: 'readClipboardFiles' });
+      requestResolvers.set(requestId, (result) => {
+        clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        const items = Array.isArray(result?.items) ? result.items : [];
+        resolve(items);
+      });
+
+      try {
+        window[BINDING](requestId);
+      } catch {
+        clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        resolve([]);
+      }
+    });
   }
 
   function resolveLocalPath(file) {
@@ -294,7 +769,16 @@
     return Array.from(dt.types).some(t => String(t).toLowerCase() === target);
   }
 
-  function extractDroppedLocalItems(dt) {
+  function safeGetData(dt, typeName) {
+    if (!dt || typeof dt.getData !== 'function') return '';
+    try {
+      return String(dt.getData(typeName) || '');
+    } catch {
+      return '';
+    }
+  }
+
+  function extractLocalItemsFromDataTransfer(dt) {
     if (!dt) return [];
     if (hasDataTransferType(dt, MIME_CIDER)) return [];
 
@@ -341,6 +825,8 @@
 
     return Array.from(byNormPath.values());
   }
+
+  // ---- Composer discovery & snapshot reading ----
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
@@ -431,14 +917,12 @@
     const cards = getVisibleComposerCards();
     if (!cards.length) return null;
 
-    // 1. Direct drop inside a composer card.
     const directCard = targetEl?.closest?.('.surface-composer-card') || null;
     if (directCard) {
       const found = cards.find(c => c.card === directCard);
       return found ? buildComposerContext(found) : null;
     }
 
-    // 2. Coordinate hit on a composer card (handles overlay shields).
     if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
       const coordMatches = cards.filter(c =>
         isPointInsideRect(event.clientX, event.clientY, c.card.getBoundingClientRect())
@@ -455,7 +939,6 @@
 
     if (requireInsideCard) return null;
 
-    // Do not hijack drops aimed at unrelated inputs or modal dialogs without a composer.
     if (targetEl?.closest?.('input, textarea, [contenteditable="true"]')) return null;
     const targetDialog = targetEl?.closest?.('[role="dialog"], [role="alertdialog"]') || null;
     if (targetDialog) {
@@ -463,16 +946,13 @@
       return inDialog.length === 1 ? buildComposerContext(inDialog[0]) : null;
     }
 
-    // 3. Match Antigravity's native [data-media-drop-scope] pane routing.
     const targetScope = targetEl?.closest?.('[data-media-drop-scope]') || null;
     if (targetScope) {
       const scoped = cards.filter(c => c.card.closest('[data-media-drop-scope]') === targetScope);
-      if (scoped.length === 1) return buildComposerContext(scoped[0]);
-      if (scoped.length > 1) return buildComposerContext(scoped[0]);
+      if (scoped.length >= 1) return buildComposerContext(scoped[0]);
       return null;
     }
 
-    // 4. Fallback when dropping outside a scope on a single-composer page.
     const unscoped = cards.filter(c =>
       !c.card.closest('[data-media-drop-scope]')
       && !isCardCoveredByDialog(c.card, event.clientX, event.clientY));
@@ -480,6 +960,35 @@
 
     const uncovered = cards.filter(c => !isCardCoveredByDialog(c.card, event.clientX, event.clientY));
     if (uncovered.length === 1) return buildComposerContext(uncovered[0]);
+
+    return null;
+  }
+
+  function findPasteTargetComposer(event) {
+    const targetEl = event.target instanceof Element
+      ? event.target
+      : event.target instanceof Node
+        ? event.target.parentElement
+        : null;
+
+    const cards = getVisibleComposerCards();
+    if (!cards.length) return null;
+
+    const directCard = targetEl?.closest?.('.surface-composer-card') || null;
+    if (directCard) {
+      const found = cards.find(c => c.card === directCard);
+      return found ? buildComposerContext(found) : null;
+    }
+
+    // Do not intercept pastes targeting other inputs/editors (search bar, rename inputs, dialogs, etc.).
+    if (targetEl?.closest?.('input, textarea, [contenteditable="true"]')) return null;
+
+    const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+    const activeCard = activeEl?.closest?.('.surface-composer-card') || null;
+    if (activeCard) {
+      const found = cards.find(c => c.card === activeCard);
+      return found ? buildComposerContext(found) : null;
+    }
 
     return null;
   }
@@ -552,7 +1061,6 @@
       }
     } catch {}
 
-    // DOM fallback if imperative handle is unavailable on a secondary composer.
     const tray = ctx.card.querySelector('.border-b');
     if (!tray) return { mediaNames: [], mediaCount: 0 };
     const chips = Array.from(tray.children).filter(el => el.getAttribute('role') !== 'status');
@@ -560,31 +1068,37 @@
     return { mediaNames: names, mediaCount: chips.length };
   }
 
-  function readInvalidMediaErrors(ctx) {
-    const errors = [];
-    const seen = new Set();
-    const pushMessage = (rawText) => {
-      const normalized = String(rawText || '').replace(/\s+/g, ' ').trim();
+  // ---- Invalid Media alert discovery & auto-dismiss (Option A) ----
+
+  function findInvalidMediaAlertEntries(ctx) {
+    const entries = [];
+    const seenEls = new Set();
+
+    const registerCard = (cardEl) => {
+      if (!cardEl || !cardEl.isConnected || seenEls.has(cardEl)) return;
+      const normalized = String(cardEl.textContent || '').replace(/\s+/g, ' ').trim();
       if (!/^Invalid Media\b/i.test(normalized)) return;
-      const msg = normalized.replace(/^Invalid Media\s*/i, '').trim() || 'Invalid Media';
-      if (!seen.has(msg)) {
-        seen.add(msg);
-        errors.push(msg);
-      }
+      const message = normalized.replace(/^Invalid Media\s*/i, '').trim() || 'Invalid Media';
+      const dismissBtn = cardEl.querySelector?.('button[aria-label="Dismiss"]') || null;
+      seenEls.add(cardEl);
+      entries.push({
+        cardEl,
+        message,
+        dismissBtn,
+        isBlocking: isBlockingAttachmentErrorMessage(message),
+      });
     };
 
-    // Fast path: Antigravity renders each alert card (tkd) as a direct child of floatingContentRef.
     const floating = ctx.imperative?.floatingContentRef?.current;
     if (floating && floating.isConnected) {
       for (const child of Array.from(floating.children)) {
-        pushMessage(child.textContent);
+        registerCard(child);
       }
-      if (errors.length > 0) return errors;
+      if (entries.length > 0) return entries;
     }
 
-    // DOM fallback: find the alert card wrapping each Dismiss button inside the input box.
     const root = floating?.isConnected ? floating : ctx.inputBox;
-    if (!root || !root.isConnected) return errors;
+    if (!root || !root.isConnected) return entries;
     for (const btn of root.querySelectorAll('button[aria-label="Dismiss"]')) {
       let el = btn.parentElement;
       let bestCard = null;
@@ -597,9 +1111,69 @@
           if (body.length > 0) break;
         }
       }
-      if (bestCard) pushMessage(bestCard.textContent);
+      if (bestCard) registerCard(bestCard);
+    }
+    return entries;
+  }
+
+  function readInvalidMediaErrors(ctx) {
+    const seen = new Set();
+    const errors = [];
+    for (const entry of findInvalidMediaAlertEntries(ctx)) {
+      if (!seen.has(entry.message)) {
+        seen.add(entry.message);
+        errors.push(entry.message);
+      }
     }
     return errors;
+  }
+
+  function suppressAlertCardTemporarily(tx, cardEl) {
+    if (!tx || !cardEl || !cardEl.style || tx.suppressedAlerts.has(cardEl)) return;
+    tx.suppressedAlerts.set(cardEl, cardEl.style.display ?? '');
+    cardEl.style.display = 'none';
+  }
+
+  function restoreSuppressedAlerts(tx) {
+    if (!tx?.suppressedAlerts?.size) return;
+    for (const [cardEl, prevDisplay] of tx.suppressedAlerts.entries()) {
+      try {
+        if (cardEl && cardEl.isConnected && cardEl.style) {
+          cardEl.style.display = prevDisplay;
+        }
+      } catch {}
+    }
+    tx.suppressedAlerts.clear();
+  }
+
+  function dismissNonBlockingInvalidMediaAlerts(ctx, tx = null) {
+    const entries = findInvalidMediaAlertEntries(ctx);
+    const dismissedMessages = [];
+
+    for (const entry of entries) {
+      if (entry.isBlocking) continue;
+      if (!entry.dismissBtn || !entry.dismissBtn.isConnected) continue;
+
+      if (tx?.suppressedAlerts?.has(entry.cardEl)) {
+        const prev = tx.suppressedAlerts.get(entry.cardEl);
+        tx.suppressedAlerts.delete(entry.cardEl);
+        try {
+          if (entry.cardEl.style) entry.cardEl.style.display = prev;
+        } catch {}
+      }
+
+      try {
+        if (typeof entry.dismissBtn.click === 'function') {
+          entry.dismissBtn.click();
+        } else {
+          entry.dismissBtn.dispatchEvent?.(new Event('click', { bubbles: true, cancelable: true }));
+        }
+        dismissedMessages.push(entry.message);
+        totalDismissedAlerts += 1;
+      } catch {}
+    }
+
+    return dismissedMessages;
   }
 
   function detectZipping(ctx, droppedItems) {
@@ -633,12 +1207,239 @@
     };
   }
 
+  // ---- Lexical editor manipulation (safe strip + path append) ----
+
   function isQuotedAbsolutePathLine(text) {
     const trimmed = String(text || '').trim();
     return /^"\/.+"$/.test(trimmed)
       || /^'\/.+'$/.test(trimmed)
       || /^"[a-zA-Z]:[\\/].+"$/.test(trimmed)
       || /^'[a-zA-Z]:[\\/].+'$/.test(trimmed);
+  }
+
+  function updateLexicalTextNode(node, nextText, makeText) {
+    if (!nextText) {
+      node.remove?.();
+      return;
+    }
+    if (typeof node.setTextContent === 'function') {
+      node.setTextContent(nextText);
+      return;
+    }
+    if (typeof node.replace === 'function') {
+      node.replace(makeText(nextText));
+      return;
+    }
+    if ('text' in node) {
+      node.text = nextText;
+    }
+  }
+
+  function isBlankLexicalParagraph(node) {
+    if (!node || node.getType?.() !== 'paragraph') return false;
+    const kids = node.getChildren?.() || [];
+    if (kids.length === 0) return true;
+    return kids.every(k => {
+      const t = k.getType?.();
+      if (t === 'linebreak' || t === 'ghost-text') return true;
+      if (t === 'text') return !/\S/.test(k.getTextContent?.() || '');
+      return false;
+    });
+  }
+
+  function findUniqueInsertedMatch(beforePlain, afterPlain, inserted) {
+    if (!inserted || afterPlain.length < beforePlain.length) return null;
+    const variants = [inserted];
+    if (beforePlain && afterPlain.length === beforePlain.length + inserted.length + 1) {
+      variants.push(`\n${inserted}`);
+    }
+    for (const candidate of variants) {
+      if (afterPlain.length !== beforePlain.length + candidate.length) continue;
+      let matchPos = -1;
+      let from = 0;
+      while (from <= beforePlain.length) {
+        const idx = afterPlain.indexOf(candidate, from);
+        if (idx < 0) break;
+        if (beforePlain.slice(0, idx) + candidate + beforePlain.slice(idx) === afterPlain) {
+          if (matchPos >= 0) return null;
+          matchPos = idx;
+        }
+        from = idx + 1;
+      }
+      if (matchPos >= 0) return { offset: matchPos, text: candidate };
+    }
+    return null;
+  }
+
+  function stripPastedFilenamesFromEditor(ctx, beforeSnap, pastedPlainText) {
+    const editor = ctx?.editor;
+    if (!editor || typeof editor.update !== 'function') return false;
+    const expected = String(pastedPlainText || '').replace(/\r\n?/g, '\n');
+    if (!expected.trim()) return false;
+
+    const currentSnap = readEditorSnapshot(ctx);
+    const beforePlain = String(beforeSnap?.plainText || '').replace(/\r\n?/g, '\n');
+    const afterPlain = String(currentSnap.plainText || '').replace(/\r\n?/g, '\n');
+    if (afterPlain === beforePlain) return false;
+
+    const matched = findUniqueInsertedMatch(beforePlain, afterPlain, expected);
+    const matchesEmptyWholePaste = !beforePlain.trim()
+      && (beforeSnap?.mentionPaths?.length || 0) === 0
+      && (currentSnap.mentionPaths?.length || 0) === 0
+      && afterPlain.trim() === expected.trim();
+    if (!matched && !matchesEmptyWholePaste) return false;
+
+    const targetText = matched ? matched.text : expected;
+    const insertPos = matched ? matched.offset : 0;
+
+    let stripped = false;
+    try {
+      editor.update(() => {
+        const nodeMap = editor._pendingEditorState?._nodeMap || editor.getEditorState?.()?._nodeMap;
+        const root = nodeMap?.get?.('root');
+        const ParaKlass = editor._nodes?.get?.('paragraph')?.klass;
+        const TextKlass = editor._nodes?.get?.('text')?.klass;
+        if (!root || typeof ParaKlass?.importJSON !== 'function' || typeof TextKlass?.importJSON !== 'function') {
+          return;
+        }
+
+        const makeText = (text) => TextKlass.importJSON({
+          type: 'text',
+          version: 1,
+          text,
+          format: 0,
+          style: '',
+          mode: 'normal',
+          detail: 0,
+        });
+        const makeParagraph = () => ParaKlass.importJSON({
+          type: 'paragraph',
+          version: 1,
+          format: '',
+          indent: 0,
+          direction: null,
+          children: [],
+        });
+
+        // Case 1: Empty composer received only the Finder plain-text filenames.
+        if (matchesEmptyWholePaste) {
+          for (const child of (root.getChildren?.() || [])) child.remove?.();
+          root.append(makeParagraph());
+          stripped = true;
+          return;
+        }
+
+        // Case 2: Trailing paste (single-line or multi-line across paragraphs/linebreaks).
+        const isTrailing = insertPos === beforePlain.length;
+        if (isTrailing) {
+          const children = root.getChildren?.() || [];
+          const tokens = [];
+          for (let pi = 0; pi < children.length; pi++) {
+            const p = children[pi];
+            if (pi > 0) tokens.push({ kind: 'paraBreak', para: p });
+            const kids = p.getChildren?.() || [];
+            for (const k of kids) {
+              const t = k.getType?.();
+              if (t === 'text') tokens.push({ kind: 'text', node: k, para: p, text: k.getTextContent?.() || '' });
+              else if (t === 'linebreak') tokens.push({ kind: 'linebreak', node: k, para: p, text: '\n' });
+              else tokens.push({ kind: 'opaque', node: k, para: p, text: k.getTextContent?.() || '' });
+            }
+          }
+
+          let remaining = targetText;
+          const ops = [];
+          const touchedParas = new Set();
+          let ok = true;
+
+          for (let i = tokens.length - 1; i >= 0 && remaining.length > 0; i--) {
+            const tok = tokens[i];
+            if (tok.kind === 'opaque') {
+              ok = false;
+              break;
+            }
+            if (tok.kind === 'paraBreak') {
+              if (!remaining.endsWith('\n')) {
+                ok = false;
+                break;
+              }
+              remaining = remaining.slice(0, -1);
+              touchedParas.add(tok.para);
+              continue;
+            }
+            if (tok.kind === 'linebreak') {
+              if (!remaining.endsWith('\n')) {
+                ok = false;
+                break;
+              }
+              remaining = remaining.slice(0, -1);
+              ops.push(() => tok.node.remove?.());
+              touchedParas.add(tok.para);
+              continue;
+            }
+            if (tok.kind === 'text') {
+              if (remaining.endsWith(tok.text)) {
+                remaining = remaining.slice(0, remaining.length - tok.text.length);
+                ops.push(() => tok.node.remove?.());
+                touchedParas.add(tok.para);
+              } else if (tok.text.endsWith(remaining)) {
+                const keep = tok.text.slice(0, tok.text.length - remaining.length);
+                remaining = '';
+                ops.push(() => updateLexicalTextNode(tok.node, keep, makeText));
+                touchedParas.add(tok.para);
+              } else {
+                ok = false;
+                break;
+              }
+            }
+          }
+
+          if (ok && remaining.length === 0) {
+            for (const fn of ops) fn();
+            // Remove newly emptied trailing paragraphs created solely by the pasted filenames.
+            const afterChildren = root.getChildren?.() || [];
+            for (let i = afterChildren.length - 1; i > 0; i--) {
+              const p = afterChildren[i];
+              if (touchedParas.has(p) && isBlankLexicalParagraph(p)) {
+                p.remove?.();
+              } else {
+                break;
+              }
+            }
+            stripped = true;
+            return;
+          }
+        }
+
+        // Case 3: Single-line mid-paragraph paste inside a single TextNode.
+        if (!targetText.includes('\n')) {
+          const children = root.getChildren?.() || [];
+          let offset = 0;
+          for (let pi = 0; pi < children.length; pi++) {
+            if (pi > 0) offset += 1;
+            const kids = children[pi].getChildren?.() || [];
+            for (const k of kids) {
+              const t = k.getType?.();
+              const txt = t === 'linebreak' ? '\n' : (k.getTextContent?.() || '');
+              const end = offset + txt.length;
+              if (t === 'text' && insertPos >= offset && insertPos + targetText.length <= end) {
+                const localStart = insertPos - offset;
+                if (txt.slice(localStart, localStart + targetText.length) === targetText) {
+                  const next = txt.slice(0, localStart) + txt.slice(localStart + targetText.length);
+                  updateLexicalTextNode(k, next, makeText);
+                  stripped = true;
+                  return;
+                }
+              }
+              offset = end;
+            }
+          }
+        }
+      }, { discrete: true });
+    } catch {
+      return false;
+    }
+
+    return stripped;
   }
 
   function insertLinesViaLexicalNodes(editor, lines) {
@@ -677,20 +1478,8 @@
           return p;
         };
 
-        const isBlankParagraph = (node) => {
-          if (!node || node.getType?.() !== 'paragraph') return false;
-          const kids = node.getChildren?.() || [];
-          if (kids.length === 0) return true;
-          return kids.every(k => {
-            const t = k.getType?.();
-            if (t === 'linebreak' || t === 'ghost-text') return true;
-            if (t === 'text') return !/\S/.test(k.getTextContent?.() || '');
-            return false;
-          });
-        };
-
         const children = root.getChildren?.() || [];
-        const wasCompletelyEmpty = children.length === 0 || children.every(isBlankParagraph);
+        const wasCompletelyEmpty = children.length === 0 || children.every(isBlankLexicalParagraph);
 
         if (wasCompletelyEmpty) {
           for (const child of children) child.remove();
@@ -703,7 +1492,7 @@
         }
 
         const last = children[children.length - 1];
-        if (isBlankParagraph(last)) {
+        if (isBlankLexicalParagraph(last)) {
           for (const child of (last.getChildren?.() || [])) child.remove();
           last.append(makeText(lines[0]));
           let lastInserted = last;
@@ -711,7 +1500,7 @@
             lastInserted = makeParagraph(lines[i]);
             root.append(lastInserted);
           }
-          const priorNonEmpty = children.slice(0, -1).filter(n => !isBlankParagraph(n));
+          const priorNonEmpty = children.slice(0, -1).filter(n => !isBlankLexicalParagraph(n));
           const onlyQuotedPathsSoFar = priorNonEmpty.length > 0
             && priorNonEmpty.every(n => isQuotedAbsolutePathLine(n.getTextContent?.() || ''));
           if (onlyQuotedPathsSoFar) {
@@ -791,15 +1580,32 @@
     return lines.length;
   }
 
-  function startDropTransaction(ctx, droppedItems, beforeSnap) {
+  // ---- Drop / Paste transaction state machine ----
+
+  function startTransaction(ctx, initialItems, beforeSnap, {
+    source = 'drop',
+    pastedPlainText = '',
+    expectClipboardLookup = false,
+  } = {}) {
     const tx = {
       ctx,
-      allItems: droppedItems,
-      pendingItems: droppedItems.slice(),
+      source,
+      syncItems: initialItems.slice(),
+      allItems: initialItems.slice(),
+      pendingItems: initialItems.slice(),
       acceptedPaths: new Set(),
       insertedPaths: new Set(),
+      insertedItems: [],
+      dismissedErrors: [],
+      suppressedAlerts: new Map(),
+      pastedPlainText,
+      shouldStripPastedPlainText: source === 'paste' && doesPlainTextMatchFilenames(pastedPlainText, initialItems),
+      strippedPastedPlainText: false,
+      clipboardPending: Boolean(expectClipboardLookup),
       beforeSnap,
       startedAt: Date.now(),
+      resolvedAt: expectClipboardLookup ? 0 : Date.now(),
+      lastInsertAt: 0,
       zippingSeen: false,
       zippingEndedAt: 0,
       timers: new Set(),
@@ -810,6 +1616,7 @@
     function cleanup() {
       if (tx.finished) return;
       tx.finished = true;
+      restoreSuppressedAlerts(tx);
       for (const id of tx.timers) clearTimeout(id);
       tx.timers.clear();
       try { tx.observer?.disconnect(); } catch {}
@@ -831,6 +1638,44 @@
       return afterErrors.some(err => !beforeSet.has(err));
     }
 
+    function recordDismissedErrors(messages) {
+      for (const m of messages) {
+        if (m && !tx.dismissedErrors.includes(m)) tx.dismissedErrors.push(m);
+      }
+    }
+
+    function refreshFallbackNotice(afterErrors = []) {
+      if (!tx.insertedItems.length) return;
+      const reasons = tx.dismissedErrors.length
+        ? tx.dismissedErrors
+        : afterErrors.filter(err => !isBlockingAttachmentErrorMessage(err));
+      const summary = buildFallbackNoticeSummary(tx.insertedItems, reasons, tx.source);
+      if (summary) {
+        notice.show(summary.title, summary.detail, NOTICE_DURATION_MS);
+      }
+    }
+
+    function maybeStripPastedPlainText() {
+      if (tx.source !== 'paste' || tx.strippedPastedPlainText || !tx.shouldStripPastedPlainText) return;
+      if (!tx.allItems.length) return;
+      if (stripPastedFilenamesFromEditor(tx.ctx, tx.beforeSnap, tx.pastedPlainText)) {
+        tx.strippedPastedPlainText = true;
+      }
+    }
+
+    function suppressMatchingAlertsWhilePending() {
+      if (!tx.clipboardPending) return;
+      const beforeSet = new Set(tx.beforeSnap.errors || []);
+      const entries = findInvalidMediaAlertEntries(tx.ctx);
+      for (const entry of entries) {
+        if (entry.isBlocking) continue;
+        const matchedSync = tx.syncItems.some(item => matchesExpectedRejectionError(item, entry.message));
+        if (matchedSync || !beforeSet.has(entry.message) || (tx.source === 'paste' && tx.syncItems.length === 0)) {
+          suppressAlertCardTemporarily(tx, entry.cardEl);
+        }
+      }
+    }
+
     function evaluate(isFinal = false) {
       if (tx.finished || removed) return;
       if (!tx.ctx.card.isConnected || !tx.ctx.editable.isConnected) {
@@ -838,10 +1683,22 @@
         return;
       }
 
-      const elapsed = Date.now() - tx.startedAt;
+      if (tx.clipboardPending) {
+        suppressMatchingAlertsWhilePending();
+        return;
+      }
+
+      if (tx.allItems.length === 0) {
+        cleanup();
+        return;
+      }
+
+      const now = Date.now();
+      const elapsed = now - tx.startedAt;
+      const sinceResolved = tx.resolvedAt ? (now - tx.resolvedAt) : elapsed;
       const afterSnap = captureSnapshot(tx.ctx, tx.allItems);
 
-      if (afterSnap.isZipping) {
+      if (tx.source === 'drop' && afterSnap.isZipping) {
         tx.zippingSeen = true;
         tx.zippingEndedAt = 0;
         if (elapsed < ZIP_MAX_WAIT_MS) {
@@ -849,7 +1706,7 @@
           return;
         }
       } else if (tx.zippingSeen && !tx.zippingEndedAt) {
-        tx.zippingEndedAt = Date.now();
+        tx.zippingEndedAt = now;
         schedule(ZIP_AFTER_END_MS, true);
       }
 
@@ -857,17 +1714,16 @@
         tx.allItems,
         tx.beforeSnap,
         afterSnap,
+        { source: tx.source },
       );
 
-      // Keep track of items that were legitimately accepted.
       for (const p of accepted) {
         if (!tx.insertedPaths.has(p)) tx.acceptedPaths.add(p);
       }
 
-      // If a blocking attachment error (e.g., total > 20MB / video < 1s) fired after an item
-      // briefly appeared accepted, move unresolved items back into fallback consideration.
       const unresolvedSet = new Set(unresolved.map(i => i.absPath));
       if (blockingErrorActive) {
+        restoreSuppressedAlerts(tx);
         for (const p of unresolvedSet) tx.acceptedPaths.delete(p);
       }
 
@@ -875,13 +1731,26 @@
         !tx.insertedPaths.has(item.absPath)
         && (!tx.acceptedPaths.has(item.absPath) || (blockingErrorActive && unresolvedSet.has(item.absPath))));
 
+      // If all pasted files were natively accepted (rare multi-item or filename-paste edge case),
+      // clean up stray Finder filename plain-text if native inserted it alongside the attachment.
+      if (tx.pendingItems.length === 0 && tx.insertedPaths.size === 0) {
+        maybeStripPastedPlainText();
+      }
+
       if (tx.pendingItems.length === 0) {
-        // Keep a short tail window if new media attachments were added, in case a total-size /
-        // video-duration Invalid Media banner mounts on a subsequent React render.
+        if (tx.insertedPaths.size > 0 && !blockingErrorActive) {
+          const dismissed = dismissNonBlockingInvalidMediaAlerts(tx.ctx, tx);
+          if (dismissed.length > 0) {
+            recordDismissedErrors(dismissed);
+            refreshFallbackNotice(afterSnap.errors);
+          }
+        }
         const addedMedia = afterSnap.mediaCount > tx.beforeSnap.mediaCount;
         const hadAsyncMedia = tx.allItems.some(i => !i.isDirectory && isAsyncMediaCandidate(i));
-        const minTailMs = hadAsyncMedia ? ASYNC_SETTLE_MS : (addedMedia ? 320 : 0);
-        if (isFinal || elapsed >= minTailMs) {
+        const minTailMs = hadAsyncMedia
+          ? ASYNC_SETTLE_MS
+          : (addedMedia ? 320 : (tx.lastInsertAt ? Math.max(0, POST_INSERT_ALERT_TAIL_MS - (now - tx.lastInsertAt)) : 0));
+        if (isFinal || (elapsed >= minTailMs && (!tx.lastInsertAt || now - tx.lastInsertAt >= POST_INSERT_ALERT_TAIL_MS))) {
           cleanup();
         }
         return;
@@ -889,29 +1758,35 @@
 
       const newError = hasNewInvalidMediaError(afterSnap.errors);
       const anyError = afterSnap.errors.length > 0;
+      const nonBlockingErrors = afterSnap.errors.filter(err => !isBlockingAttachmentErrorMessage(err));
       const toInsert = [];
 
       for (const item of tx.pendingItems) {
-        if (item.isDirectory && afterSnap.isZipping && elapsed < ZIP_MAX_WAIT_MS) {
+        if (tx.source === 'drop' && item.isDirectory && afterSnap.isZipping && elapsed < ZIP_MAX_WAIT_MS) {
           continue;
         }
 
         const likelyRejected = predictLikelyRejected(item, {
           beforeMediaCount: tx.beforeSnap.mediaCount,
           afterErrors: afterSnap.errors,
+          source: tx.source,
         });
         const asyncCandidate = isAsyncMediaCandidate(item);
+        const exactErrorMatch = nonBlockingErrors.some(err => matchesExpectedRejectionError(item, err));
 
-        const readyImmediate = (elapsed >= FAST_REJECT_MIN_MS && likelyRejected)
+        const readyImmediate = exactErrorMatch
+          || (tx.source === 'paste' && likelyRejected && sinceResolved >= 0)
+          || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected)
           || (blockingErrorActive && unresolvedSet.has(item.absPath))
           || (elapsed >= FAST_REJECT_MIN_MS && newError && !asyncCandidate)
           || (elapsed >= FAST_REJECT_MIN_MS && anyError && likelyRejected);
 
         const readyNonAsync = !asyncCandidate && !item.isDirectory && elapsed >= NON_ASYNC_SETTLE_MS;
         const readyDirAfterZip = item.isDirectory
-          && (!tx.zippingSeen
-            ? (elapsed >= NON_ASYNC_SETTLE_MS || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected))
-            : (tx.zippingEndedAt > 0 && Date.now() - tx.zippingEndedAt >= ZIP_AFTER_END_MS));
+          && (tx.source === 'paste'
+            || (!tx.zippingSeen
+              ? (elapsed >= NON_ASYNC_SETTLE_MS || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected))
+              : (tx.zippingEndedAt > 0 && now - tx.zippingEndedAt >= ZIP_AFTER_END_MS)));
         const readyFinal = isFinal && (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS);
 
         if (readyImmediate || readyNonAsync || readyDirAfterZip || readyFinal) {
@@ -920,34 +1795,64 @@
       }
 
       if (toInsert.length > 0) {
-        const freshPaths = toInsert
-          .map(i => i.absPath)
-          .filter(p => !tx.insertedPaths.has(p));
+        maybeStripPastedPlainText();
+        const freshItems = toInsert.filter(i => !tx.insertedPaths.has(i.absPath));
+        const freshPaths = freshItems.map(i => i.absPath);
         if (freshPaths.length > 0) {
           const inserted = appendPathsToComposer(tx.ctx, freshPaths);
           if (inserted > 0) {
-            for (const p of freshPaths) tx.insertedPaths.add(p);
+            tx.lastInsertAt = Date.now();
+            for (const item of freshItems) {
+              tx.insertedPaths.add(item.absPath);
+              tx.insertedItems.push(item);
+            }
+            if (!blockingErrorActive) {
+              const dismissed = dismissNonBlockingInvalidMediaAlerts(tx.ctx, tx);
+              recordDismissedErrors(dismissed);
+              refreshFallbackNotice(afterSnap.errors);
+            } else {
+              restoreSuppressedAlerts(tx);
+            }
           }
         }
         tx.pendingItems = tx.pendingItems.filter(i => !tx.insertedPaths.has(i.absPath));
       }
 
-      if (tx.pendingItems.length === 0 && (isFinal || elapsed >= ASYNC_SETTLE_MS || !tx.allItems.some(isAsyncMediaCandidate))) {
-        cleanup();
+      if (tx.pendingItems.length === 0) {
+        const needsAsyncTail = tx.allItems.some(isAsyncMediaCandidate);
+        if (isFinal) {
+          cleanup();
+        } else if (!needsAsyncTail) {
+          schedule(POST_INSERT_ALERT_TAIL_MS, true);
+        }
       } else if (isFinal && (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS)) {
         cleanup();
       }
     }
 
-    // Observe the composer/floating error area so we react immediately when native UI settles.
     const observeRoot = tx.ctx.inputBox || tx.ctx.card;
     if (observeRoot && typeof MutationObserver === 'function') {
       let debounceId = 0;
       tx.observer = new MutationObserver(() => {
         if (tx.finished || removed) return;
+        if (tx.clipboardPending) {
+          suppressMatchingAlertsWhilePending();
+          return;
+        }
+        const entries = findInvalidMediaAlertEntries(tx.ctx);
+        const hasInstantMatch = entries.some(entry =>
+          !entry.isBlocking
+          && (tx.insertedPaths.size > 0 || tx.pendingItems.some(item => matchesExpectedRejectionError(item, entry.message))));
+        if (hasInstantMatch) {
+          clearTimeout(debounceId);
+          debounceId = 0;
+          evaluate(false);
+          return;
+        }
         clearTimeout(debounceId);
         debounceId = setTimeout(() => {
           tx.timers.delete(debounceId);
+          debounceId = 0;
           evaluate(false);
         }, 60);
         tx.timers.add(debounceId);
@@ -958,9 +1863,42 @@
     }
 
     activeTransactions.add(tx);
-    CHECK_POINTS_MS.forEach((ms, idx) => {
-      schedule(ms, idx === CHECK_POINTS_MS.length - 1);
-    });
+
+    if (expectClipboardLookup) {
+      void requestClipboardFilesFromDaemon().then(daemonItems => {
+        if (tx.finished || removed) return;
+        tx.clipboardPending = false;
+        tx.resolvedAt = Date.now();
+        const merged = mergeLocalItems(daemonItems, tx.syncItems);
+        tx.allItems = merged;
+        tx.pendingItems = merged.filter(i => !tx.insertedPaths.has(i.absPath) && !tx.acceptedPaths.has(i.absPath));
+        tx.shouldStripPastedPlainText = doesPlainTextMatchFilenames(tx.pastedPlainText, merged);
+        if (merged.length === 0) {
+          cleanup();
+          return;
+        }
+        CHECK_POINTS_MS.forEach((ms, idx) => {
+          schedule(ms, idx === CHECK_POINTS_MS.length - 1);
+        });
+        evaluate(false);
+      });
+    } else {
+      CHECK_POINTS_MS.forEach((ms, idx) => {
+        schedule(ms, idx === CHECK_POINTS_MS.length - 1);
+      });
+    }
+
+    return tx;
+  }
+
+  // ---- Event listeners ----
+
+  function onKeyDownCapture(event) {
+    if (removed || !state.supported) return;
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'v' && event.shiftKey && (event.metaKey || event.ctrlKey)) {
+      lastShiftPasteAt = Date.now();
+    }
   }
 
   function onDragOverBubble(event) {
@@ -970,7 +1908,6 @@
     const dt = event.dataTransfer;
     if (!dt || hasDataTransferType(dt, MIME_CIDER) || !hasDataTransferType(dt, 'Files')) return;
 
-    // Only allow dropping unsupported file types onto an actual composer card if native ignored dragover.
     const ctx = findTargetComposer(event, { requireInsideCard: true });
     if (!ctx) return;
     if (ctx.imperative && typeof ctx.imperative.agentCanReadLocalPaths === 'function' && !ctx.imperative.agentCanReadLocalPaths()) {
@@ -987,7 +1924,7 @@
     const dt = event.dataTransfer;
     if (!dt) return;
 
-    const droppedItems = extractDroppedLocalItems(dt);
+    const droppedItems = extractLocalItemsFromDataTransfer(dt);
     if (!droppedItems.length) return;
 
     const ctx = findTargetComposer(event, { requireInsideCard: false });
@@ -998,11 +1935,49 @@
 
     totalDropsObserved += 1;
     const beforeSnap = captureSnapshot(ctx, droppedItems);
-    startDropTransaction(ctx, droppedItems, beforeSnap);
+    startTransaction(ctx, droppedItems, beforeSnap, { source: 'drop' });
   }
 
+  function onPasteCapture(event) {
+    if (removed || !state.supported) return;
+    if (!hasLocalPathApi()) return;
+    if (Date.now() - lastShiftPasteAt < 250) return;
+
+    const dt = event.clipboardData;
+    if (!dt) return;
+
+    const ctx = findPasteTargetComposer(event);
+    if (!ctx) return;
+    if (ctx.imperative && typeof ctx.imperative.agentCanReadLocalPaths === 'function' && !ctx.imperative.agentCanReadLocalPaths()) {
+      return;
+    }
+
+    const syncItems = extractLocalItemsFromDataTransfer(dt);
+    const hasFileKind = Array.from(dt.items || []).some(i => i.kind === 'file') || (dt.files?.length || 0) > 0;
+    const plainText = safeGetData(dt, 'text/plain');
+    const htmlText = safeGetData(dt, 'text/html');
+
+    const shouldQueryDaemon = hasClipboardBinding() && (
+      syncItems.length > 0
+      || hasFileKind
+      || isPotentialFinderFilenamePaste(plainText, htmlText)
+    );
+
+    if (syncItems.length === 0 && !shouldQueryDaemon) return;
+
+    totalPastesObserved += 1;
+    const beforeSnap = captureSnapshot(ctx, syncItems);
+    startTransaction(ctx, syncItems, beforeSnap, {
+      source: 'paste',
+      pastedPlainText: plainText,
+      expectClipboardLookup: shouldQueryDaemon,
+    });
+  }
+
+  window.addEventListener('keydown', onKeyDownCapture, true);
   window.addEventListener('dragover', onDragOverBubble, false);
   window.addEventListener('drop', onDropCapture, true);
+  window.addEventListener('paste', onPasteCapture, true);
 
   window[KEY] = {
     version: VERSION,
@@ -1011,12 +1986,25 @@
         version: VERSION,
         supported: Boolean(state.supported),
         hasLocalPathApi: hasLocalPathApi(),
+        hasClipboardBinding: hasClipboardBinding(),
         composerCards: document.querySelectorAll('.surface-composer-card').length,
         activeTransactions: activeTransactions.size,
         totalDropsObserved,
+        totalPastesObserved,
         totalInserted,
+        totalDismissedAlerts,
         lastInsertedPaths: lastInsertedPaths.slice(),
+        lastNotice: lastNotice ? { ...lastNotice } : null,
       };
+    },
+    takeRequest(requestId) {
+      const req = pendingRequests.get(requestId) || null;
+      pendingRequests.delete(requestId);
+      return req;
+    },
+    complete(requestId, result) {
+      const resolver = requestResolvers.get(requestId);
+      if (resolver) resolver(result);
     },
     update(next) {
       if (next && typeof next === 'object') state = next;
@@ -1024,14 +2012,23 @@
     remove() {
       removed = true;
       for (const tx of Array.from(activeTransactions)) {
+        restoreSuppressedAlerts(tx);
         for (const id of tx.timers) clearTimeout(id);
         tx.timers.clear();
         try { tx.observer?.disconnect(); } catch {}
         tx.finished = true;
       }
       activeTransactions.clear();
+      for (const resolver of Array.from(requestResolvers.values())) {
+        try { resolver({ ok: false, items: [] }); } catch {}
+      }
+      pendingRequests.clear();
+      requestResolvers.clear();
+      notice.remove();
+      window.removeEventListener('keydown', onKeyDownCapture, true);
       window.removeEventListener('dragover', onDragOverBubble, false);
       window.removeEventListener('drop', onDropCapture, true);
+      window.removeEventListener('paste', onPasteCapture, true);
       delete window[KEY];
     },
   };
