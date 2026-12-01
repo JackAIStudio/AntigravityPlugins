@@ -35,42 +35,42 @@ test('isValidUuid validates standard UUID strings', () => {
 });
 
 test('decodeLocalPath decodes file URIs, spaces, CJK, and rejects remote/internal paths', () => {
-  assert.equal(decodeLocalPath('file:///Users/jkw/Projects/AntigravityPlugins'), '/Users/jkw/Projects/AntigravityPlugins');
-  assert.equal(decodeLocalPath('file:///Users/jkw/Projects/Jack%20Player/'), '/Users/jkw/Projects/Jack Player');
-  assert.equal(decodeLocalPath('file://localhost/Users/jkw/%E9%A1%B9%E7%9B%AE/%E6%B5%8B%E8%AF%95'), '/Users/jkw/项目/测试');
-  assert.equal(decodeLocalPath('/Users/jkw/Projects/jackskill///'), '/Users/jkw/Projects/jackskill');
+  assert.equal(decodeLocalPath('file:///Users/demo/Projects/AntigravityPlugins'), '/Users/demo/Projects/AntigravityPlugins');
+  assert.equal(decodeLocalPath('file:///Users/demo/Projects/Demo%20Player/'), '/Users/demo/Projects/Demo Player');
+  assert.equal(decodeLocalPath('file://localhost/Users/demo/%E9%A1%B9%E7%9B%AE/%E6%B5%8B%E8%AF%95'), '/Users/demo/项目/测试');
+  assert.equal(decodeLocalPath('/Users/demo/Projects/demo-notes///'), '/Users/demo/Projects/demo-notes');
   assert.equal(decodeLocalPath('/'), '/');
-  assert.equal(decodeLocalPath({ fsPath: '/Users/jkw/Projects/ObjPath/' }), '/Users/jkw/Projects/ObjPath');
-  assert.equal(decodeLocalPath({ toString: () => 'file:///Users/jkw/Projects/ToStringPath' }), '/Users/jkw/Projects/ToStringPath');
+  assert.equal(decodeLocalPath({ fsPath: '/Users/demo/Projects/ObjPath/' }), '/Users/demo/Projects/ObjPath');
+  assert.equal(decodeLocalPath({ toString: () => 'file:///Users/demo/Projects/ToStringPath' }), '/Users/demo/Projects/ToStringPath');
 
-  assert.equal(decodeLocalPath('file://remote-host/Users/jkw/Projects/App'), '');
-  assert.equal(decodeLocalPath('ssh://devbox/home/jkw/repo'), '');
+  assert.equal(decodeLocalPath('file://remote-host/Users/demo/Projects/App'), '');
+  assert.equal(decodeLocalPath('ssh://devbox/home/demo/repo'), '');
   assert.equal(decodeLocalPath('https://example.com/repo'), '');
   assert.equal(decodeLocalPath('file:///google/src/cloud/user/citc'), '');
   assert.equal(decodeLocalPath('/google/src/cloud/user/citc'), '');
   assert.equal(decodeLocalPath('relative/path'), '');
-  assert.equal(decodeLocalPath('file:///Users/jkw/%E0%A4%A'), '');
-  assert.equal(decodeLocalPath('/Users/jkw/bad\0path'), '');
+  assert.equal(decodeLocalPath('file:///Users/demo/%E0%A4%A'), '');
+  assert.equal(decodeLocalPath('/Users/demo/bad\0path'), '');
 });
 
 test('extractLocalPathsFromResources extracts deduplicated folderUri and gitFolder paths', () => {
   const paths = extractLocalPathsFromResources([
-    { type: { case: 'folderUri', value: 'file:///Users/jkw/Projects/A' } },
-    { type: { case: 'gitFolder', value: { folderUri: 'file:///Users/jkw/Projects/B%20Repo' } } },
-    { type: { case: 'folderUri', value: '/Users/jkw/Projects/A/' } },
+    { type: { case: 'folderUri', value: 'file:///Users/demo/Projects/A' } },
+    { type: { case: 'gitFolder', value: { folderUri: 'file:///Users/demo/Projects/B%20Repo' } } },
+    { type: { case: 'folderUri', value: '/Users/demo/Projects/A/' } },
     { type: { case: 'remote', value: 'ssh://box/repo' } },
   ]);
-  assert.deepEqual(paths, ['/Users/jkw/Projects/A', '/Users/jkw/Projects/B Repo']);
+  assert.deepEqual(paths, ['/Users/demo/Projects/A', '/Users/demo/Projects/B Repo']);
 });
 
 test('resolveProjectPathsFromState resolves from sidebarProjects or falls back to projectResources', () => {
   const sidebarProjects = [
-    { id: 'proj-1', name: 'Plugins', folderUris: ['file:///Users/jkw/Projects/AntigravityPlugins'] },
+    { id: 'proj-1', name: 'Plugins', folderUris: ['file:///Users/demo/Projects/AntigravityPlugins'] },
     { id: 'proj-cloud', name: 'CloudOnly', folderUris: [] },
   ];
   assert.deepEqual(
     resolveProjectPathsFromState({ projectIds: ['proj-1'], sidebarProjects }),
-    ['/Users/jkw/Projects/AntigravityPlugins'],
+    ['/Users/demo/Projects/AntigravityPlugins'],
   );
   assert.deepEqual(
     resolveProjectPathsFromState({ projectIds: ['outside-of-project'], sidebarProjects }),
@@ -80,9 +80,9 @@ test('resolveProjectPathsFromState resolves from sidebarProjects or falls back t
     resolveProjectPathsFromState({
       projectIds: ['proj-cloud'],
       sidebarProjects,
-      projectResources: [{ type: { case: 'gitFolder', value: { folderUri: 'file:///Users/jkw/Projects/Fallback' } } }],
+      projectResources: [{ type: { case: 'gitFolder', value: { folderUri: 'file:///Users/demo/Projects/Fallback' } } }],
     }),
-    ['/Users/jkw/Projects/Fallback'],
+    ['/Users/demo/Projects/Fallback'],
   );
 });
 
@@ -93,36 +93,36 @@ test('resolveConversationPathsFromState handles workspaces, project fallback, an
   const cidGitRootOnly = '70df4f9a-fe26-4d07-9f5b-94ef03dfe79b';
 
   const sidebarProjects = [
-    { id: 'proj-jack-player', name: 'Jack Player', folderUris: ['file:///Users/jkw/Projects/Jack%20Player'] },
+    { id: 'proj-demo-player', name: 'Demo Player', folderUris: ['file:///Users/demo/Projects/Demo%20Player'] },
     { id: 'outside-of-project', name: 'Outside of Project', folderUris: [] },
   ];
 
   const summaries = {
     [cidWithWs]: {
-      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/jkw/Projects/jackskill' }],
-      trajectoryMetadata: { projectId: 'proj-jackskill' },
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/demo/Projects/demo-notes' }],
+      trajectoryMetadata: { projectId: 'proj-demo-notes' },
     },
     [cidProjOnly]: {
       workspaces: [],
-      trajectoryMetadata: { projectId: 'proj-jack-player' },
+      trajectoryMetadata: { projectId: 'proj-demo-player' },
     },
     [cidStandalone]: {
       workspaces: [],
       trajectoryMetadata: { projectId: 'outside-of-project' },
     },
     [cidGitRootOnly]: {
-      workspaces: [{ workspaceFolderAbsoluteUri: '', gitRootAbsoluteUri: 'file:///Users/jkw/Projects/GitOnly' }],
+      workspaces: [{ workspaceFolderAbsoluteUri: '', gitRootAbsoluteUri: 'file:///Users/demo/Projects/GitOnly' }],
       trajectoryMetadata: { projectId: 'outside-of-project' },
     },
   };
 
   assert.deepEqual(
     resolveConversationPathsFromState({ cascadeId: cidWithWs, summaries, sidebarProjects }),
-    ['/Users/jkw/Projects/jackskill'],
+    ['/Users/demo/Projects/demo-notes'],
   );
   assert.deepEqual(
     resolveConversationPathsFromState({ cascadeId: cidProjOnly, summaries, sidebarProjects }),
-    ['/Users/jkw/Projects/Jack Player'],
+    ['/Users/demo/Projects/Demo Player'],
   );
   assert.deepEqual(
     resolveConversationPathsFromState({ cascadeId: cidStandalone, summaries, sidebarProjects }),
@@ -130,7 +130,7 @@ test('resolveConversationPathsFromState handles workspaces, project fallback, an
   );
   assert.deepEqual(
     resolveConversationPathsFromState({ cascadeId: cidGitRootOnly, summaries, sidebarProjects }),
-    ['/Users/jkw/Projects/GitOnly'],
+    ['/Users/demo/Projects/GitOnly'],
   );
   assert.equal(formatPathsForClipboard(['/a', '/b']), '/a\n/b');
   assert.equal(formatPathsForClipboard([]), '');
@@ -454,16 +454,16 @@ test('client.js mounts project and conversation menus, copies decoded path, and 
     storeState: {
       sidebarProjects: {
         projects: [
-          { id: 'proj-plugins', name: 'AntigravityPlugins', folderUris: ['file:///Users/jkw/Projects/AntigravityPlugins'] },
-          { id: 'proj-jack-player', name: 'Jack Player', folderUris: ['file:///Users/jkw/Projects/Jack%20Player'] },
+          { id: 'proj-plugins', name: 'AntigravityPlugins', folderUris: ['file:///Users/demo/Projects/AntigravityPlugins'] },
+          { id: 'proj-demo-player', name: 'Demo Player', folderUris: ['file:///Users/demo/Projects/Demo%20Player'] },
           { id: 'proj-cloud', name: 'CloudOnly', folderUris: [] },
         ],
       },
       trajectorySummaries: {
         summaries: {
           [cidPinnedWithProj]: {
-            workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/jkw/Projects/jackskill' }],
-            trajectoryMetadata: { projectId: 'proj-jackskill' },
+            workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/demo/Projects/demo-notes' }],
+            trajectoryMetadata: { projectId: 'proj-demo-notes' },
           },
           [cidStandalone]: {
             workspaces: [],
@@ -471,7 +471,7 @@ test('client.js mounts project and conversation menus, copies decoded path, and 
           },
           [cidProjFallback]: {
             workspaces: [],
-            trajectoryMetadata: { projectId: 'proj-jack-player' },
+            trajectoryMetadata: { projectId: 'proj-demo-player' },
           },
         },
       },
@@ -500,11 +500,11 @@ test('client.js mounts project and conversation menus, copies decoded path, and 
   assert.equal(info.projectMenuItems, 1);
   assert.equal(projectMenu.children[1].getAttribute('data-testid'), 'group-header-copy-folder-path-item');
   assert.equal(projectMenu.children[1].textContent, 'Copy Folder Path');
-  assert.equal(projectMenu.children[1].title, '/Users/jkw/Projects/AntigravityPlugins');
+  assert.equal(projectMenu.children[1].title, '/Users/demo/Projects/AntigravityPlugins');
 
   projectMenu.children[1].dispatchEvent(new env.FakeEvent('click', { bubbles: true, cancelable: true }));
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(env.copiedValues.at(-1), '/Users/jkw/Projects/AntigravityPlugins');
+  assert.equal(env.copiedValues.at(-1), '/Users/demo/Projects/AntigravityPlugins');
   assert.ok(env.getEscapeCount() >= 1);
 
   // Cloud-only project switches menu -> removes injected item.
@@ -562,17 +562,17 @@ test('client.js mounts project and conversation menus, copies decoded path, and 
 
   copySubmenu.children[2].dispatchEvent(new env.FakeEvent('click', { bubbles: true, cancelable: true }));
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(env.copiedValues.at(-1), '/Users/jkw/Projects/jackskill');
+  assert.equal(env.copiedValues.at(-1), '/Users/demo/Projects/demo-notes');
 
   // 3. Conversation whose workspaces is empty but project has encoded path -> falls back to project path.
   markRead.__reactFiber$test = { memoizedProps: { cascadeId: cidProjFallback }, return: env.rootFiber };
   copyIdItem.__reactFiber$test = { memoizedProps: { cascadeId: cidProjFallback }, return: env.rootFiber };
   info = api.inspect();
   assert.equal(info.conversationRootItems, 1);
-  assert.equal(convoMenu.children[2].title, '/Users/jkw/Projects/Jack Player');
+  assert.equal(convoMenu.children[2].title, '/Users/demo/Projects/Demo Player');
   convoMenu.children[2].dispatchEvent(new env.FakeEvent('click', { bubbles: true, cancelable: true }));
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(env.copiedValues.at(-1), '/Users/jkw/Projects/Jack Player');
+  assert.equal(env.copiedValues.at(-1), '/Users/demo/Projects/Demo Player');
 
   // 4. Standalone conversation (no local folder) -> both root item and submenu item hidden/removed.
   markRead.__reactFiber$test = { memoizedProps: { cascadeId: cidStandalone }, return: env.rootFiber };
@@ -593,7 +593,7 @@ test('client.js falls back to execCommand copy when navigator.clipboard fails', 
     storeState: {
       sidebarProjects: {
         projects: [
-          { id: 'proj-fallback', name: 'Fallback', folderUris: ['file:///Users/jkw/Projects/Fallback%20Dir'] },
+          { id: 'proj-fallback', name: 'Fallback', folderUris: ['file:///Users/demo/Projects/Fallback%20Dir'] },
         ],
       },
       trajectorySummaries: { summaries: {} },
@@ -611,6 +611,6 @@ test('client.js falls back to execCommand copy when navigator.clipboard fails', 
   env.window.__antigravityCopyPathV1.inspect();
   projectMenu.children[1].dispatchEvent(new env.FakeEvent('click', { bubbles: true, cancelable: true }));
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(env.getExecCopyValue(), '/Users/jkw/Projects/Fallback Dir');
+  assert.equal(env.getExecCopyValue(), '/Users/demo/Projects/Fallback Dir');
   env.window.__antigravityCopyPathV1.remove();
 });

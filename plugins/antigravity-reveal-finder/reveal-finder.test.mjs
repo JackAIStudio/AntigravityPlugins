@@ -35,28 +35,28 @@ test('isValidUuid validates standard UUIDs', () => {
 
 test('decodeLocalPath decodes file URIs with CJK, spaces, anchors, and rejects non-local URIs', () => {
   assert.equal(
-    decodeLocalPath('file:///Users/jkw/Downloads/AI%E8%8E%B7%E5%AE%A2%E5%9B%BE%E6%96%87%E5%8D%A1%E7%89%87_20261130'),
-    '/Users/jkw/Downloads/AI获客图文卡片_20261130',
+    decodeLocalPath('file:///Users/demo/Downloads/%E7%A4%BA%E4%BE%8B%E5%8D%A1%E7%89%87_2026'),
+    '/Users/demo/Downloads/示例卡片_2026',
   );
   assert.equal(
-    decodeLocalPath('file:///Users/jkw/Downloads/my%20video.mov#L10-L20'),
-    '/Users/jkw/Downloads/my video.mov',
+    decodeLocalPath('file:///Users/demo/Downloads/my%20video.mov#L10-L20'),
+    '/Users/demo/Downloads/my video.mov',
   );
   assert.equal(
-    decodeLocalPath('file://localhost/Users/jkw/Downloads/%E9%85%8D%E6%96%87.txt?raw=1'),
-    '/Users/jkw/Downloads/配文.txt',
+    decodeLocalPath('file://localhost/Users/demo/Downloads/%E9%85%8D%E6%96%87.txt?raw=1'),
+    '/Users/demo/Downloads/配文.txt',
   );
   assert.equal(
-    decodeLocalPath('file:///Users/jkw/foo%231.txt'),
-    '/Users/jkw/foo#1.txt',
+    decodeLocalPath('file:///Users/demo/foo%231.txt'),
+    '/Users/demo/foo#1.txt',
   );
-  assert.equal(decodeLocalPath('/Users/jkw/Downloads/folder///'), '/Users/jkw/Downloads/folder');
+  assert.equal(decodeLocalPath('/Users/demo/Downloads/folder///'), '/Users/demo/Downloads/folder');
   assert.equal(decodeLocalPath('/'), '/');
 
   assert.equal(decodeLocalPath('https://example.com/a.jpg'), '');
   assert.equal(decodeLocalPath('conversation://908f67ff-7222-4bf6-8566-c1ebc8b51638'), '');
   assert.equal(decodeLocalPath('sidecar://preview'), '');
-  assert.equal(decodeLocalPath('file://remote-host/Users/jkw/a.txt'), '');
+  assert.equal(decodeLocalPath('file://remote-host/Users/demo/a.txt'), '');
   assert.equal(decodeLocalPath('file:///google/src/cloud/user/citc'), '');
   assert.equal(decodeLocalPath('/google/src/cloud/user/citc'), '');
   assert.equal(decodeLocalPath('relative/path.txt'), '');
@@ -64,9 +64,9 @@ test('decodeLocalPath decodes file URIs with CJK, spaces, anchors, and rejects n
 });
 
 test('encodeFileUri produces round-trippable file URIs', () => {
-  const original = '/Users/jkw/Downloads/AI获客图文卡片_20261130/01_封面 1#a.jpg';
+  const original = '/Users/demo/Downloads/示例卡片_2026/01_封面 1#a.jpg';
   const uri = encodeFileUri(original);
-  assert.equal(uri.startsWith('file:///Users/jkw/Downloads/'), true);
+  assert.equal(uri.startsWith('file:///Users/demo/Downloads/'), true);
   assert.equal(decodeLocalPath(uri), original);
   assert.equal(encodeFileUri('/'), 'file:///');
   assert.equal(encodeFileUri('https://example.com'), '');
@@ -399,7 +399,7 @@ test('client.js opens native Reveal in Finder menu for directory, image, text, a
   convoView.setAttribute('data-testid', 'conversation-view');
   convoView.setAttribute('data-cascade-id', '908f67ff-7222-4bf6-8566-c1ebc8b51638');
   const dirBtn = document.createElement('button');
-  dirBtn.setAttribute('data-uri', 'file:///Users/jkw/Downloads/AI%E8%8E%B7%E5%AE%A2%E5%9B%BE%E6%96%87%E5%8D%A1%E7%89%87_20261130');
+  dirBtn.setAttribute('data-uri', 'file:///Users/demo/Downloads/%E7%A4%BA%E4%BE%8B%E5%8D%A1%E7%89%87_2026');
   const innerSpan = document.createElement('span');
   dirBtn.append(innerSpan);
   convoView.append(dirBtn);
@@ -419,7 +419,7 @@ test('client.js opens native Reveal in Finder menu for directory, image, text, a
   assert.equal(bindingCalls.length, 1);
   const req1 = api.takeRequest(bindingCalls[0]);
   assert.equal(req1.action, 'reveal');
-  assert.equal(req1.path, '/Users/jkw/Downloads/AI获客图文卡片_20261130');
+  assert.equal(req1.path, '/Users/demo/Downloads/示例卡片_2026');
   // Second takeRequest must return null (replay protection).
   assert.equal(api.takeRequest(bindingCalls[0]), null);
   api.complete(bindingCalls[0], { ok: true, path: req1.path, isDirectory: true });
@@ -429,13 +429,13 @@ test('client.js opens native Reveal in Finder menu for directory, image, text, a
   // Video pill + Copy Path action.
   chosen = 'copy-path';
   const videoBtn = document.createElement('button');
-  videoBtn.setAttribute('data-uri', 'file:///Users/jkw/Downloads/zhishiku_%E6%88%90%E7%89%87.mov');
+  videoBtn.setAttribute('data-uri', 'file:///Users/demo/Downloads/demo_%E6%88%90%E7%89%87.mov');
   document.body.append(videoBtn);
 
   const ev2 = fireContextMenu(videoBtn);
   assert.equal(ev2.defaultPrevented, true);
   await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(clipboardWrites, ['/Users/jkw/Downloads/zhishiku_成片.mov']);
+  assert.deepEqual(clipboardWrites, ['/Users/demo/Downloads/demo_成片.mov']);
   assert.equal(api.inspect().totalCopied, 1);
 
   api.remove();
@@ -449,7 +449,7 @@ test('client.js supports treeitem, changed-file-row, image-strip-tile, and user 
   const treeItem = document.createElement('div');
   treeItem.setAttribute('role', 'treeitem');
   treeItem.__reactFiber$test = {
-    memoizedProps: { entry: { uri: 'file:///Users/jkw/Downloads/folder', fileType: 2 } },
+    memoizedProps: { entry: { uri: 'file:///Users/demo/Downloads/folder', fileType: 2 } },
     return: null,
   };
   document.body.append(treeItem);
@@ -464,42 +464,42 @@ test('client.js supports treeitem, changed-file-row, image-strip-tile, and user 
   );
   const reqTree = api.takeRequest(bindingCalls[0]);
   assert.equal(reqTree.action, 'open');
-  assert.equal(reqTree.path, '/Users/jkw/Downloads/folder');
+  assert.equal(reqTree.path, '/Users/demo/Downloads/folder');
   api.complete(bindingCalls[0], { ok: true, path: reqTree.path, isDirectory: true });
 
   // 2. Changed file row
   const changedRow = document.createElement('div');
   changedRow.setAttribute('data-testid', 'changed-file-row');
   changedRow.__reactFiber$test = {
-    memoizedProps: { fileUri: 'file:///Users/jkw/Projects/App/index.ts' },
+    memoizedProps: { fileUri: 'file:///Users/demo/Projects/App/index.ts' },
     return: null,
   };
   document.body.append(changedRow);
-  assert.equal(api.resolveTarget(changedRow)?.path, '/Users/jkw/Projects/App/index.ts');
+  assert.equal(api.resolveTarget(changedRow)?.path, '/Users/demo/Projects/App/index.ts');
 
   // 3. Inline image strip tile
   const tile = document.createElement('button');
   tile.setAttribute('data-testid', 'image-strip-tile');
   const tileImg = document.createElement('img');
   tileImg.__reactFiber$test = {
-    memoizedProps: { image: { originalFilePath: '/Users/jkw/Downloads/01_封面.jpg' } },
+    memoizedProps: { image: { originalFilePath: '/Users/demo/Downloads/01_封面.jpg' } },
     return: null,
   };
   tile.append(tileImg);
   document.body.append(tile);
-  assert.equal(api.resolveTarget(tileImg)?.path, '/Users/jkw/Downloads/01_封面.jpg');
+  assert.equal(api.resolveTarget(tileImg)?.path, '/Users/demo/Downloads/01_封面.jpg');
 
   // 4. User message media attachment
   const mediaScroll = document.createElement('div');
   mediaScroll.setAttribute('data-testid', 'user-message-media-scroll');
   const mediaCard = document.createElement('button');
   mediaCard.__reactFiber$test = {
-    memoizedProps: { mediaItem: { uri: '/Users/jkw/.gemini/antigravity/brain/abc/.user_uploaded/pic.jpg' } },
+    memoizedProps: { mediaItem: { uri: '/Users/demo/.gemini/antigravity/brain/abc/.user_uploaded/pic.jpg' } },
     return: null,
   };
   mediaScroll.append(mediaCard);
   document.body.append(mediaScroll);
-  assert.equal(api.resolveTarget(mediaCard)?.path, '/Users/jkw/.gemini/antigravity/brain/abc/.user_uploaded/pic.jpg');
+  assert.equal(api.resolveTarget(mediaCard)?.path, '/Users/demo/.gemini/antigravity/brain/abc/.user_uploaded/pic.jpg');
 
   api.remove();
 });
@@ -524,7 +524,7 @@ test('client.js does not hijack web links, sidebar menus, editable areas, media 
   const sidebarRow = document.createElement('div');
   sidebarRow.setAttribute('data-sidebar-row-id', '908f67ff-7222-4bf6-8566-c1ebc8b51638');
   const sidebarInner = document.createElement('span');
-  sidebarInner.setAttribute('data-uri', 'file:///Users/jkw/Downloads');
+  sidebarInner.setAttribute('data-uri', 'file:///Users/demo/Downloads');
   sidebarRow.append(sidebarInner);
   document.body.append(sidebarRow);
   assert.equal(fireContextMenu(sidebarInner).defaultPrevented, false);
@@ -549,7 +549,7 @@ test('client.js does not hijack web links, sidebar menus, editable areas, media 
   // SSH remote window should skip entirely
   const sshHarness = createHarness({ nativeMenuResult: 'reveal', sshRemote: { kind: 'ssh' } });
   const remoteBtn = sshHarness.document.createElement('button');
-  remoteBtn.setAttribute('data-uri', 'file:///Users/jkw/Downloads/a.txt');
+  remoteBtn.setAttribute('data-uri', 'file:///Users/demo/Downloads/a.txt');
   sshHarness.document.body.append(remoteBtn);
   assert.equal(sshHarness.fireContextMenu(remoteBtn).defaultPrevented, false);
   sshHarness.api.remove();
@@ -560,12 +560,12 @@ test('client.js falls back to revealInFilePicker when daemon binding is unavaila
   delete harness.window.__antigravityRevealFinderRequestV1;
 
   const fileBtn = harness.document.createElement('button');
-  fileBtn.setAttribute('data-uri', 'file:///Users/jkw/Downloads/%E9%85%8D%E6%96%87.txt');
+  fileBtn.setAttribute('data-uri', 'file:///Users/demo/Downloads/%E9%85%8D%E6%96%87.txt');
   harness.document.body.append(fileBtn);
 
   harness.fireContextMenu(fileBtn);
   await new Promise(r => setTimeout(r, 15));
-  assert.deepEqual(harness.nativeRevealCalls, ['file:///Users/jkw/Downloads/%E9%85%8D%E6%96%87.txt']);
+  assert.deepEqual(harness.nativeRevealCalls, ['file:///Users/demo/Downloads/%E9%85%8D%E6%96%87.txt']);
   assert.equal(harness.api.inspect().lastAction, 'reveal-native-fallback');
   harness.api.remove();
 });
@@ -575,7 +575,7 @@ test('client.js falls back to Shadow DOM menu when showContextMenu is unavailabl
   delete harness.window.electronNative;
 
   const anchor = harness.document.createElement('a');
-  anchor.setAttribute('href', 'file:///Users/jkw/Downloads/demo%20clip.mov');
+  anchor.setAttribute('href', 'file:///Users/demo/Downloads/demo%20clip.mov');
   harness.document.body.append(anchor);
 
   const ev = harness.fireContextMenu(anchor);
@@ -593,7 +593,7 @@ test('client.js falls back to Shadow DOM menu when showContextMenu is unavailabl
     fn({ preventDefault() {}, stopPropagation() {} });
   }
   await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(harness.clipboardWrites, ['/Users/jkw/Downloads/demo clip.mov']);
+  assert.deepEqual(harness.clipboardWrites, ['/Users/demo/Downloads/demo clip.mov']);
   assert.equal(menuHost.style.display, 'none');
   harness.api.remove();
 });

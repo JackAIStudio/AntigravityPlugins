@@ -28,12 +28,12 @@ test('isSupported validates minimum Antigravity version >= 2.32.0', () => {
 });
 
 test('resolveDirectoryFromUri decodes local file URIs and rejects non-local schemes', () => {
-  assert.equal(resolveDirectoryFromUri('file:///Users/jkw/Projects/jackskill'), '/Users/jkw/Projects/jackskill');
+  assert.equal(resolveDirectoryFromUri('file:///Users/demo/Projects/demo-notes'), '/Users/demo/Projects/demo-notes');
   assert.equal(
-    resolveDirectoryFromUri('file:///Users/jkw/Projects/my%20app/%E9%A1%B9%E7%9B%AE'),
-    '/Users/jkw/Projects/my app/项目',
+    resolveDirectoryFromUri('file:///Users/demo/Projects/my%20app/%E9%A1%B9%E7%9B%AE'),
+    '/Users/demo/Projects/my app/项目',
   );
-  assert.equal(resolveDirectoryFromUri('/Users/jkw/Projects/jackskill/'), '/Users/jkw/Projects/jackskill');
+  assert.equal(resolveDirectoryFromUri('/Users/demo/Projects/demo-notes/'), '/Users/demo/Projects/demo-notes');
   assert.equal(resolveDirectoryFromUri('vscode-remote://ssh-remote+host/work'), '');
   assert.equal(resolveDirectoryFromUri('https://example.com/repo'), '');
   assert.equal(resolveDirectoryFromUri('relative/path'), '');

@@ -1,13 +1,34 @@
-# Antigravity 插件集合
+# AntigravityPlugins（Antigravity 插件集合）
 
-集中维护自用的 Antigravity 插件和客户端增强工具。整个集合使用一个 Git 仓库，每个插件在 `plugins/` 下拥有独立目录，单独安装、测试和管理版本。
+> Zero-dependency Node.js plugins and UI enhancements for Antigravity on macOS — install only what you need, no `npm install` required.
+
+集中维护开源的 Antigravity 客户端插件与日常效率增强工具。整个集合使用一个 Git 仓库，每个插件在 `plugins/` 下拥有独立目录，单独安装、测试、启停与卸载，互不捆绑。
 
 这里的“插件”也包含运行时界面补丁，并不表示全部采用 Antigravity 官方插件接口。
+
+## 环境要求与快速开始
+
+- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.36.0`）
+- **运行环境**：Node.js `>= 24.0.0`（全部插件仅使用 Node.js 标准库，**无需运行 `npm install`**）
+
+```sh
+# 1. 克隆仓库
+git clone https://github.com/JackAIStudio/AntigravityPlugins.git
+cd AntigravityPlugins
+
+# 2. 按需单独安装你需要的插件（示例）
+npm --prefix plugins/antigravity-file-drop run install:local
+```
+
+安装完成后，在 Finder 双击仓库根目录的 [open-antigravity.command](open-antigravity.command) 打开客户端（首次如无执行权限可先运行 `chmod +x open-antigravity.command`）。它仅为当前 Antigravity 进程开启仅本机 `127.0.0.1` 可用的调试连接。应用升级后的自动重启可能丢掉启动参数，如果插件消失，退出 Antigravity 后再用启动器打开即可。
+
+> 每个插件都内置完整的本机生命周期命令：`check`、`test`、`install:local`、`status`、`disable`、`enable`、`uninstall:local`。
 
 ## 目录结构
 
 ```text
 AntigravityPlugins/
+├── LICENSE
 ├── README.md
 ├── .gitignore
 ├── open-antigravity.command
@@ -31,7 +52,7 @@ AntigravityPlugins/
     ├── antigravity-convo-drop/    # 独立安装的侧边栏会话拖入输入框生成原生 @conversation 引用插件
     ├── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
     ├── antigravity-bookmarks/     # 独立安装的对话轮次收藏、导航条琥珀金高亮与快速回顾跳转插件
-    ├── antigravity-file-drop/     # 独立安装的拖入文件失败时自动插入带引号绝对路径兜底插件
+    ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件失败时自动插入带引号绝对路径兜底插件
     └── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
 ```
 
@@ -48,12 +69,12 @@ AntigravityPlugins/
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并收起非阻断原生 `Invalid Media` 改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.1.0 |
 | [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 
-安装插件后，在 Finder 双击 [open-antigravity.command](open-antigravity.command) 打开客户端。它为当前 Antigravity 进程开启仅本机可用的调试连接。应用升级后的自动重启可能丢掉启动参数。如果插件消失，退出 Antigravity 后再用启动器打开。
+## 逐个插件安装与管理命令
 
-从集合根目录执行：
+从仓库根目录按需执行以下任意插件的校验、测试、安装与状态检查：
 
 ```sh
-# 验证源码语法与统计逻辑
+# antigravity-metrics：验证源码语法与统计逻辑
 npm --prefix plugins/antigravity-metrics run check
 npm --prefix plugins/antigravity-metrics test
 
@@ -63,8 +84,6 @@ npm --prefix plugins/antigravity-metrics run status
 # 将当前源码安装或更新到本机
 npm --prefix plugins/antigravity-metrics run install:local
 ```
-
-当前插件仅使用 Node.js 标准库，无需先运行 `npm install`。
 
 会话分叉插件单独安装与管理：
 
@@ -111,7 +130,7 @@ npm --prefix plugins/antigravity-bookmarks run install:local
 npm --prefix plugins/antigravity-bookmarks run status
 ```
 
-拖入文件失败路径兜底插件单独安装与管理：
+拖入 / 粘贴文件失败路径兜底插件单独安装与管理：
 
 ```sh
 npm --prefix plugins/antigravity-file-drop run check
@@ -143,3 +162,12 @@ npm --prefix plugins/antigravity-reveal-finder run status
 `plugins/` 内是日常维护的源码。安装器会将运行需要的文件复制到对应的应用支持目录；修改源码后，需要执行该插件的安装或更新命令才能让运行中的版本生效。
 
 当前指标条的安装目录为 `~/Library/Application Support/Antigravity Metrics`。其登录自启动服务和会话数据不存放在本仓库。
+
+## 隐私与安全
+
+- 所有插件均仅在本地运行，仅通过 `127.0.0.1` 连接 Antigravity 本机调试端口，不包含任何统计埋点或外部网络上报。
+- 每个插件均支持随时运行 `npm --prefix plugins/<插件名> run uninstall:local` 彻底卸载本机服务。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
