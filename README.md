@@ -53,7 +53,8 @@ AntigravityPlugins/
     ├── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
     ├── antigravity-bookmarks/     # 独立安装的对话轮次收藏、导航条琥珀金高亮与快速回顾跳转插件
     ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件失败时自动插入带引号绝对路径兜底插件
-    └── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
+    ├── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
+    └── antigravity-video-sound/   # 独立安装的右侧栏与内联视频默认声音配置插件（默认有声 / 记住上次 / 默认静音）
 ```
 
 ## 当前插件
@@ -68,6 +69,7 @@ AntigravityPlugins/
 | [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并收起非阻断原生 `Invalid Media` 改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.1.0 |
 | [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
+| [antigravity-video-sound](plugins/antigravity-video-sound/README.md) | 为右侧栏视频预览与聊天内联带控制条视频提供可配置的声音模式（默认有声 / 记住上次静音与音量 / 默认静音），支持顶栏快捷切换与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 
 ## 逐个插件安装与管理命令
 
@@ -146,6 +148,15 @@ npm --prefix plugins/antigravity-reveal-finder run check
 npm --prefix plugins/antigravity-reveal-finder test
 npm --prefix plugins/antigravity-reveal-finder run install:local
 npm --prefix plugins/antigravity-reveal-finder run status
+```
+
+右侧栏与内联视频默认声音配置插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-video-sound run check
+npm --prefix plugins/antigravity-video-sound test
+npm --prefix plugins/antigravity-video-sound run install:local
+npm --prefix plugins/antigravity-video-sound run status
 ```
 
 ## 后续新增插件
