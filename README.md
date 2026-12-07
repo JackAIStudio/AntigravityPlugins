@@ -8,7 +8,7 @@
 
 ## 环境要求与快速开始
 
-- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.37.0`）
+- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.38.0`，各插件适配版本见下表）
 - **运行环境**：Node.js `>= 24.0.0`（全部插件仅使用 Node.js 标准库，**无需运行 `npm install`**）
 
 ```sh
@@ -49,6 +49,7 @@ AntigravityPlugins/
         └── README.txt
     ├── antigravity-fork/          # 独立安装的会话复制与分叉插件
     ├── antigravity-terminal/      # 独立安装的项目外部终端与新会话侧边栏快捷入口
+    ├── antigravity-convo-order/   # 项目内会话与独立会话的手动排序
     ├── antigravity-convo-drop/    # 独立安装的侧边栏会话拖入输入框生成原生 @conversation 引用插件
     ├── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
     ├── antigravity-bookmarks/     # 独立安装的对话轮次收藏、导航条琥珀金高亮与快速回顾跳转插件
@@ -67,6 +68,7 @@ AntigravityPlugins/
 | [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉（含运行中分叉历史回合），并返回原会话 | macOS，Antigravity App 2.32.0+ | 1.0.4 |
 | [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status`，同时在 New Conversation 页面补齐右侧边栏展开按钮 | macOS，Antigravity App 2.32.0+ | 1.0.0 |
 | [antigravity-convo-drop](plugins/antigravity-convo-drop/README.md) | 将左侧边栏会话拖入输入框卡片，直接插入原生 `@conversation` 会话引用；拖向对话正文区仍保留原生分屏 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
+| [antigravity-convo-order](plugins/antigravity-convo-order/README.md) | 在项目分组的侧栏切换会话手动排序与最近更新，各组独立记忆位置 | macOS，Antigravity App 2.38.0 | 1.0.0 |
 | [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并收起非阻断原生 `Invalid Media` 改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.1.0 |
@@ -116,6 +118,15 @@ npm --prefix plugins/antigravity-convo-drop run check
 npm --prefix plugins/antigravity-convo-drop test
 npm --prefix plugins/antigravity-convo-drop run install:local
 npm --prefix plugins/antigravity-convo-drop run status
+```
+
+项目内会话与独立会话手动排序插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-convo-order run check
+npm --prefix plugins/antigravity-convo-order test
+npm --prefix plugins/antigravity-convo-order run install:local
+npm --prefix plugins/antigravity-convo-order run status
 ```
 
 文件夹绝对路径复制插件单独安装与管理：

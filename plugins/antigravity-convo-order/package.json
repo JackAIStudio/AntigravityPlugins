@@ -1,0 +1,19 @@
+{
+  "name": "antigravity-convo-order",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在 Antigravity 项目视图中切换会话的手动排序与最近更新",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "check": "node --check client.mjs && node --check order.mjs && node --check runtime.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
