@@ -55,7 +55,8 @@ AntigravityPlugins/
     ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件失败时自动插入带引号绝对路径兜底插件
     ├── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
     ├── antigravity-video-sound/   # 独立安装的右侧栏与内联视频默认声音配置插件（默认有声 / 记住上次 / 默认静音）
-    └── antigravity-media-preview/ # 独立安装的超 20MB 与原生不支持格式大媒体流式预览插件（视频 / MOV / 音频 / 大图 / PDF）
+    ├── antigravity-media-preview/ # 独立安装的超 20MB 与原生不支持格式大媒体流式预览插件（视频 / MOV / 音频 / 大图 / PDF）
+    └── antigravity-cn-title/      # 独立安装的自动简体中文会话标题概括与随进度更新插件（Gemini API + macOS 钥匙串）
 ```
 
 ## 当前插件
@@ -72,6 +73,7 @@ AntigravityPlugins/
 | [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-video-sound](plugins/antigravity-video-sound/README.md) | 为右侧栏视频预览与聊天内联带控制条视频提供可配置的声音模式（默认有声 / 记住上次静音与音量 / 默认静音），侧边栏收起或切会话自动消音暂停，支持顶栏快捷切换与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.1 |
 | [antigravity-media-preview](plugins/antigravity-media-preview/README.md) | 突破右侧栏 `File Viewer` 的 20MB 展示上限与格式白名单限制，通过本机 `127.0.0.1` HTTP Range 流式播放大视频（含达芬奇 `.mov` HEVC/PCM 秒开）、大音频、超大图（含缩放平移与 HEIC/TIFF）及大 PDF，支持按需兼容代理缓存并与 `antigravity-video-sound` 无缝联动 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
+| [antigravity-cn-title](plugins/antigravity-cn-title/README.md) | 自动将左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语）并随对话进度动态演进，支持顶栏与会话右键一键刷新、单会话防覆写锁定及 `Settings -> General` 模型/思考深度/钥匙串密钥配置 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
 
 ## 逐个插件安装与管理命令
 
@@ -170,6 +172,15 @@ npm --prefix plugins/antigravity-media-preview run install:local
 npm --prefix plugins/antigravity-media-preview run status
 ```
 
+自动简体中文会话标题概括与随进度更新插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-cn-title run check
+npm --prefix plugins/antigravity-cn-title test
+npm --prefix plugins/antigravity-cn-title run install:local
+npm --prefix plugins/antigravity-cn-title run status
+```
+
 ## 后续新增插件
 
 1. 在 `plugins/<插件名>/` 创建同级目录，使用小写英文和短横线命名。
@@ -187,7 +198,7 @@ npm --prefix plugins/antigravity-media-preview run status
 
 ## 隐私与安全
 
-- 所有插件均仅在本地运行，仅通过 `127.0.0.1` 连接 Antigravity 本机调试端口，不包含任何统计埋点或外部网络上报。
+- 所有插件均不包含任何统计埋点或第三方上报，仅通过 `127.0.0.1` 连接 Antigravity 本机调试端口；其中 `antigravity-cn-title` 仅在生成标题时将精简对话文本发送至用户个人配置的 Google 官方 Gemini API（密钥存本机 macOS 钥匙串），其余插件均完全离线本地运行。
 - 每个插件均支持随时运行 `npm --prefix plugins/<插件名> run uninstall:local` 彻底卸载本机服务。
 
 ## 开源协议

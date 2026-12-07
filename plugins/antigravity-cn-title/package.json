@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-cn-title",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "自动将 Antigravity 左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语），支持随对话进度动态更新、手动一键刷新、单会话锁定与 Settings -> General 持久化配置（Gemini API 密钥存 macOS Keychain）",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check proto.mjs && node --check store.mjs && node --check transcript.mjs && node --check gemini.mjs && node --check engine.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
