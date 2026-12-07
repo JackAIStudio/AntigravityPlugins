@@ -16,11 +16,16 @@
 git clone https://github.com/JackAIStudio/AntigravityPlugins.git
 cd AntigravityPlugins
 
-# 2. 按需单独安装你需要的插件（示例）
+# 2. 安装原生桌面启动器（推荐：生成 ~/Applications/Antigravity Plus.app，支持 ⌘ + Space 秒开与拖入 Dock）
+npm --prefix launcher run install:local
+
+# 3. 按需单独安装你需要的插件（示例）
 npm --prefix plugins/antigravity-file-drop run install:local
 ```
 
-安装完成后，在 Finder 双击仓库根目录的 [open-antigravity.command](open-antigravity.command) 打开客户端（首次如无执行权限可先运行 `chmod +x open-antigravity.command`）。它仅为当前 Antigravity 进程开启仅本机 `127.0.0.1` 可用的调试连接。应用升级后的自动重启可能丢掉启动参数，如果插件消失，退出 Antigravity 后再用启动器打开即可。
+安装完成后，以后直接按 **`⌘ + Space`** 输入 **`Antigravity Plus`** 回车即可静默带插件启动（不会弹出终端窗口，也可拖到 Dock 当主力入口；若检测到原版或自动更新后重启掉了插件，会弹窗提示一键优雅重启并重连插件，详情见 [launcher/README.md](launcher/README.md)）。
+
+如果不想生成 `.app` 启动器，也可以继续在 Finder 双击仓库根目录的 [open-antigravity.command](open-antigravity.command) 打开客户端（首次如无执行权限可先运行 `chmod +x open-antigravity.command`）。它仅为当前 Antigravity 进程开启仅本机 `127.0.0.1` 可用的调试连接。
 
 > 每个插件都内置完整的本机生命周期命令：`check`、`test`、`install:local`、`status`、`disable`、`enable`、`uninstall:local`。
 
@@ -32,6 +37,7 @@ AntigravityPlugins/
 ├── README.md
 ├── .gitignore
 ├── open-antigravity.command
+├── launcher/                    # 原生 macOS 桌面启动器（生成 ~/Applications/Antigravity Plus.app，支持 ⌘+Space 秒开）
 └── plugins/
     ├── antigravity-metrics/
         ├── README.md
