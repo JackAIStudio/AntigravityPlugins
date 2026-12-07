@@ -56,6 +56,7 @@ AntigravityPlugins/
     ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件失败时自动插入带引号绝对路径兜底插件
     ├── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
     ├── antigravity-video-sound/   # 独立安装的右侧栏与内联视频默认声音配置插件（默认有声 / 记住上次 / 默认静音）
+    ├── antigravity-audio-player/  # 独立安装的右侧栏音频预览自动播放、记住音量、单曲循环与同进度 A/B 对比插件
     ├── antigravity-media-preview/ # 独立安装的超 20MB 与原生不支持格式大媒体流式预览插件（视频 / MOV / 音频 / 大图 / PDF）
     └── antigravity-cn-title/      # 独立安装的自动简体中文会话标题概括与随进度更新插件（Gemini API + macOS 钥匙串）
 ```
@@ -74,6 +75,7 @@ AntigravityPlugins/
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并收起非阻断原生 `Invalid Media` 改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.1.0 |
 | [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-video-sound](plugins/antigravity-video-sound/README.md) | 为右侧栏视频预览与聊天内联带控制条视频提供可配置的声音模式（默认有声 / 记住上次静音与音量 / 默认静音），侧边栏收起或切会话自动消音暂停，支持顶栏快捷切换与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.1 |
+| [antigravity-audio-player](plugins/antigravity-audio-player/README.md) | 为右侧栏音频预览（原生音频与 `antigravity-media-preview` 流式大音频）提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、全局互斥与收起/切会话防漏音自动暂停，支持顶栏快捷浮层与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.38.0） | 1.0.0 |
 | [antigravity-media-preview](plugins/antigravity-media-preview/README.md) | 突破右侧栏 `File Viewer` 的 20MB 展示上限与格式白名单限制，通过本机 `127.0.0.1` HTTP Range 流式播放大视频（含达芬奇 `.mov` HEVC/PCM 秒开）、大音频、超大图（含缩放平移与 HEIC/TIFF）及大 PDF，支持按需兼容代理缓存并与 `antigravity-video-sound` 无缝联动 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
 | [antigravity-cn-title](plugins/antigravity-cn-title/README.md) | 自动将左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语）并随对话进度动态演进，支持顶栏与会话右键一键刷新、单会话防覆写锁定及 `Settings -> General` 模型/思考深度/钥匙串密钥配置 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
 
@@ -172,6 +174,15 @@ npm --prefix plugins/antigravity-video-sound run check
 npm --prefix plugins/antigravity-video-sound test
 npm --prefix plugins/antigravity-video-sound run install:local
 npm --prefix plugins/antigravity-video-sound run status
+```
+
+右侧栏音频预览自动播放与试听对比插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-audio-player run check
+npm --prefix plugins/antigravity-audio-player test
+npm --prefix plugins/antigravity-audio-player run install:local
+npm --prefix plugins/antigravity-audio-player run status
 ```
 
 超 20MB 大媒体与非原生格式通用流式预览插件单独安装与管理：

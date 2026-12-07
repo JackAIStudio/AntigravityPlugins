@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-audio-player",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在 Antigravity 桌面版中为右侧栏音频预览提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、多音频互斥与侧边栏收起自动暂停，支持顶栏快捷浮层与设置页持久配置",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "check": "node --check client.js && node --check audio-player.mjs && node --check daemon.mjs && node --check manage.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test *.test.mjs",
+    "install:local": "node manage.mjs install",
+    "status": "node manage.mjs status",
+    "disable": "node manage.mjs disable",
+    "enable": "node manage.mjs enable",
+    "uninstall:local": "node manage.mjs uninstall"
+  }
+}
