@@ -1,6 +1,6 @@
 {
   "name": "antigravity-metrics",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": true,
   "description": "Antigravity 桌面版单行上下文、缓存、会话工作时长、输出速度、账户额度与后台任务状态指标条",
   "type": "module",

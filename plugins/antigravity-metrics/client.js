@@ -1,6 +1,6 @@
 (() => {
   const KEY = '__antigravityContextMeterV1';
-  const VERSION = '1.6.1';
+  const VERSION = '1.7.0';
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
   let host, shadow, bar, button, popover, taskButton, tasksPopover;
@@ -9,6 +9,17 @@
   let detailsBody, quotaToggle, preferenceStatus, tasksBody, tasksSummary;
   let showClaudeGptQuota = true, quotaVisibilityChange = null;
   let expandedTaskId = null, endedCollapsed = false;
+  let lastModelMeta = null;
+  const payloadCache = new Map();
+
+  function cleanModelLabel(value = '') {
+    return String(value ?? '')
+      .trim()
+      .replace(/^Select model,\s*current:\s*/i, '')
+      .replace(/\s*[.,;。；]?\s*Applies to\b.*$/i, '')
+      .replace(/\.\s+.*$/, '')
+      .trim();
+  }
 
   const fmt = n => n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, '')}K` : Math.round(n).toLocaleString('en-US');
   const exact = n => n == null ? '—' : Math.round(n).toLocaleString('en-US');
@@ -72,7 +83,7 @@
     .meter{flex:1 1 auto;min-width:0;border:0;background:transparent;display:flex;align-items:center;flex-wrap:nowrap;gap:12px;padding:1px 0;cursor:pointer;text-align:left;opacity:.83;border-radius:0;white-space:nowrap;overflow-x:auto;scrollbar-width:none}.meter::-webkit-scrollbar{display:none}
     .meter:hover,.meter:focus-visible{opacity:1;outline:none}.meter:focus-visible,.task-trigger:focus-visible{box-shadow:0 0 0 2px #729cff66}
     .summary,.quotas{display:inline-flex;width:auto;align-items:center;flex-wrap:nowrap;flex:0 0 auto;gap:12px}.quotas{padding-left:12px;border-left:1px solid color-mix(in srgb,currentColor 14%,transparent)}.quota-group{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.quota-group + .quota-group{padding-left:12px;border-left:1px solid color-mix(in srgb,currentColor 14%,transparent)}.quota-name{font-weight:550;opacity:.85}.quota-low{color:#ba5059}.quota-heading{font-size:11px;font-weight:600;margin:8px 0 3px}.quota-reset{font-size:10px;opacity:.6;margin:-2px 0 6px;line-height:1.5}.quota-details{margin-bottom:12px}.quota-status{opacity:.55;font-weight:400;font-size:10px}.quota-stale{color:#a9752b}
-    .group{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.muted{opacity:.62}.num{font-variant-numeric:tabular-nums;font-weight:550}.icon{display:inline-flex;align-items:center;opacity:.65;flex:0 0 auto}.icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}.icon .gemini{fill:#6487d9;stroke:none;width:14px;height:14px}.warn .icon{color:#c78a35;opacity:1}.critical .icon{color:#d05d65;opacity:1}.icon.busy{color:#6e9df4;animation:pulse 1.6s ease-in-out infinite}.icon.stale{color:#c78a35}@keyframes pulse{50%{opacity:.35}}@keyframes spin{to{transform:rotate(360deg)}}
+    .group{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.muted{opacity:.62}.num{font-variant-numeric:tabular-nums;font-weight:550}.num.est{opacity:.72}.icon{display:inline-flex;align-items:center;opacity:.65;flex:0 0 auto}.icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}.icon .gemini{fill:#6487d9;stroke:none;width:14px;height:14px}.warn .icon{color:#c78a35;opacity:1}.critical .icon{color:#d05d65;opacity:1}.icon.busy{color:#6e9df4;animation:pulse 1.6s ease-in-out infinite}.icon.stale{color:#c78a35}@keyframes pulse{50%{opacity:.35}}@keyframes spin{to{transform:rotate(360deg)}}
     .task-trigger{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);background:color-mix(in srgb,currentColor 5%,transparent);cursor:pointer;white-space:nowrap;font-size:11px;line-height:1.35;opacity:.86;transition:opacity .15s,background-color .15s,border-color .15s}
     .task-trigger[hidden]{display:none}
     .task-trigger:hover,.task-trigger[aria-expanded="true"]{opacity:1}
@@ -116,15 +127,70 @@
   function inspect() {
     const cid = location.pathname.match(/\/c\/([0-9a-f-]{36})/i)?.[1] || '';
     const model = document.querySelector('[data-testid="model-selector-trigger"]') || document.querySelector('[aria-label^="Select model, current:"]');
-    const label = model?.getAttribute('aria-label')?.replace(/^Select model, current:\s*/i, '') || model?.textContent?.trim() || '';
+    const label = cleanModelLabel(model?.getAttribute('aria-label')) || cleanModelLabel(model?.textContent);
     const working = Boolean(document.querySelector('[data-testid="input-cancel-button"],.agy-composer-footer button[aria-label^="Stop generation"]'));
     if (cid !== currentId) {
       currentId = cid;
-      payload = payload?.quotas ? { quotas: payload.quotas, updatedAt: payload.updatedAt } : null;
+      const quotas = payload?.quotas;
+      const updatedAt = payload?.updatedAt;
+      const cached = cid ? payloadCache.get(cid) : null;
+      if (cached) {
+        payload = {
+          ...cached,
+          cid,
+          working,
+          selectedModel: label || cached.selectedModel,
+          quotas: quotas || cached.quotas,
+          updatedAt: updatedAt || Date.now(),
+          error: false,
+        };
+      } else if (cid && lastModelMeta) {
+        const sameModel = !label || !lastModelMeta.selectedModel
+          || cleanModelLabel(label).toLowerCase() === cleanModelLabel(lastModelMeta.selectedModel).toLowerCase();
+        const meta = sameModel ? lastModelMeta : null;
+        const coldUsed = meta?.baselineInitialContext ?? null;
+        const limit = meta?.limit || 0;
+        const speed = meta?.baselineSpeed ?? null;
+        const hasEstimate = Boolean(coldUsed != null || limit > 0 || speed != null);
+        payload = hasEstimate ? {
+          cid,
+          working,
+          hasData: false,
+          hasEstimate: true,
+          used: coldUsed,
+          exactUsed: null,
+          pendingTokens: 0,
+          usedEstimated: coldUsed != null,
+          contextSource: coldUsed != null ? 'cold-estimate' : 'none',
+          baselineInitialContext: coldUsed,
+          limit,
+          percent: limit > 0 && coldUsed != null ? coldUsed / limit * 100 : null,
+          actualInput: null,
+          cache: null,
+          selectedModel: label || meta.selectedModel,
+          model: '',
+          speed,
+          latestSpeed: null,
+          speedEstimated: speed != null,
+          speedSource: speed != null ? 'baseline' : 'none',
+          speedSampleCount: 0,
+          shortSpeedSampleCount: 0,
+          baselineSpeedSampleCount: meta.baselineSpeedSampleCount || 0,
+          workSeconds: null,
+          modelMeta: meta,
+          quotas,
+          updatedAt: updatedAt || Date.now(),
+        } : (quotas ? { quotas, updatedAt } : null);
+      } else {
+        payload = quotas ? { quotas, updatedAt } : null;
+      }
       open = false;
       tasksOpen = false;
       expandedTaskId = null;
       endedCollapsed = false;
+      render();
+    } else if (payload && payload.cid === cid && Boolean(payload.working) !== working) {
+      payload = { ...payload, working };
       render();
     }
     mount();
@@ -423,20 +489,73 @@
     renderedSignature = signature;
     const elapsed = workDuration(p?.workSeconds);
     const workInline = `<span class="group" title="当前会话 Agent 累计工作时长，包含模型等待、生成和工具执行"><span class="icon">${icons.duration}</span><span class="num">${elapsed}</span></span>`;
-    if (!p?.hasData) {
+    const showMetrics = Boolean(p && (p.hasData || (currentId && p.hasEstimate)));
+    const speedDisplay = Number.isFinite(p?.speed) ? `${p.speedEstimated ? '~' : ''}${rate(p.speed)}` : '—';
+    const contextDisplay = p
+      ? `${p.used == null ? '—' : `${p.usedEstimated ? '~' : ''}${fmt(p.used)}`} / ${fmt(p.limit || null)}`
+      : '— / —';
+
+    function contextTitle(data) {
+      if (data.contextSource === 'cold-estimate') {
+        return `预估上下文：约 ${exact(data.used)} / ${exact(data.limit || null)} tokens（同模型冷启动基线 + 本轮输入估算，首次请求完成后自动校准）`;
+      }
+      if (data.contextSource === 'turn-estimate') {
+        return `预估上下文：约 ${exact(data.used)} / ${exact(data.limit || null)} tokens（上次实测 ${exact(data.exactUsed)} + 本轮新增估算 ${exact(data.pendingTokens)}，本次请求完成后自动校准）`;
+      }
+      if (data.used == null && data.limit > 0) {
+        return `上下文预算：${exact(data.limit)} tokens（首次请求完成后显示实际占用）`;
+      }
+      return `上下文：已用 ${exact(data.used)} / 总量 ${exact(data.limit || null)} tokens`;
+    }
+
+    function speedMeta(data) {
+      const modelName = data.selectedModel || data.model;
+      if (data.speedSource === 'session') {
+        return {
+          title: ['会话生成均速', modelName, `${exact(data.speedSampleCount)} 次有效请求`].filter(Boolean).join(' · '),
+          spoken: `${data.speed.toFixed(1)} tokens 每秒`,
+        };
+      }
+      if (data.speedSource === 'session-short') {
+        return {
+          title: ['暂估生成速度', modelName, `基于本会话 ${exact(data.shortSpeedSampleCount)} 次短请求，待较长回复校准`].filter(Boolean).join(' · '),
+          spoken: `约 ${data.speed.toFixed(1)} tokens 每秒（短样本暂估）`,
+        };
+      }
+      if (data.speedSource === 'baseline') {
+        return {
+          title: ['近期参考均速', modelName, `基于同模型近期 ${exact(data.baselineSpeedSampleCount)} 次请求，待本会话样本更新`].filter(Boolean).join(' · '),
+          spoken: `约 ${data.speed.toFixed(1)} tokens 每秒（同模型近期参考）`,
+        };
+      }
+      return {
+        title: ['会话生成均速', modelName, '暂无有效计时'].filter(Boolean).join(' · '),
+        spoken: '暂无有效计时',
+      };
+    }
+
+    if (!showMetrics) {
       const label = p?.error ? '指标正在重连' : currentId ? '等待请求数据' : '新会话';
-      button.innerHTML = `<span class="group"><span class="icon${p?.error ? ' stale' : ''}">${icons.context}</span><span class="pending">${label}</span></span>${currentId ? workInline : ''}`;
+      const budgetHint = !currentId && p?.limit > 0 ? `<span class="muted"> · ${fmt(p.limit)}</span>` : '';
+      const newChatTitle = !currentId && p?.limit > 0
+        ? `当前所选模型 ${p.selectedModel || ''} 上下文预算 ${exact(p.limit)} tokens${Number.isFinite(p.speed) ? `，近期参考均速约 ${rate(p.speed)}` : ''}`
+        : label;
+      button.innerHTML = `<span class="group" title="${esc(newChatTitle)}"><span class="icon${p?.error ? ' stale' : ''}">${icons.context}</span><span class="pending">${label}${budgetHint}</span></span>${currentId ? workInline : ''}`;
       button.setAttribute('aria-label', currentId ? `${label}。Agent 累计工作时长 ${elapsed}。点击查看详情` : `${label}。点击查看详情`);
     } else {
       const severity = p.percent >= 90 ? 'critical' : p.percent >= 75 ? 'warn' : '';
-      const sampleLabel = p.speedSampleCount ? `${exact(p.speedSampleCount)} 次有效请求` : '暂无有效计时';
-      const speedTitle = ['会话生成均速', p.selectedModel || p.model, sampleLabel].filter(Boolean).join(' · ');
+      const sp = speedMeta(p);
+      const cacheTitle = p.hasData
+        ? `最近一次请求缓存命中率 ${cachePercent(p)}：缓存读取 ${exact(p.cache)} / 总输入 ${exact(p.actualInput)} tokens`
+        : '首次模型请求完成后显示缓存命中率';
+      const ctxEstClass = p.usedEstimated || p.used == null ? ' est' : '';
+      const spdEstClass = p.speedEstimated ? ' est' : '';
       button.innerHTML = `
-        <span class="group ${severity}" title="上下文：已用 ${exact(p.used)} / 总量 ${exact(p.limit || null)} tokens"><span class="icon${p.error ? ' stale' : p.working ? ' busy' : ''}">${icons.context}</span><span class="num">${fmt(p.used)} / ${fmt(p.limit || null)}</span></span>
-        <span class="group" title="最近一次请求缓存命中率 ${cachePercent(p)}：缓存读取 ${exact(p.cache)} / 总输入 ${exact(p.actualInput)} tokens"><span class="icon">${icons.cache}</span><span class="num">${cachePercent(p)}</span></span>
+        <span class="group ${severity}" title="${esc(contextTitle(p))}"><span class="icon${p.error ? ' stale' : p.working ? ' busy' : ''}">${icons.context}</span><span class="num${ctxEstClass}">${contextDisplay}</span></span>
+        <span class="group" title="${esc(cacheTitle)}"><span class="icon">${icons.cache}</span><span class="num">${cachePercent(p)}</span></span>
         ${workInline}
-        <span class="group" title="${esc(speedTitle)}"><span class="icon">${icons.speed}</span><span class="num">${rate(p.speed)}</span></span>`;
-      button.setAttribute('aria-label', `上下文 ${exact(p.used)} / ${exact(p.limit || null)} tokens。缓存命中率 ${cachePercent(p)}。Agent 累计工作时长 ${elapsed}。会话生成均速 ${p.speed == null ? '暂无有效计时' : p.speed.toFixed(1) + ' tokens 每秒'}。点击查看详情`);
+        <span class="group" title="${esc(sp.title)}"><span class="icon">${icons.speed}</span><span class="num${spdEstClass}">${speedDisplay}</span></span>`;
+      button.setAttribute('aria-label', `${p.usedEstimated ? '预估上下文约' : '上下文'} ${exact(p.used)} / ${exact(p.limit || null)} tokens。缓存命中率 ${cachePercent(p)}。Agent 累计工作时长 ${elapsed}。生成均速 ${sp.spoken}。点击查看详情`);
     }
     const main = button.innerHTML;
     button.innerHTML = `<span class="summary">${main}</span>${quotaInline()}<span class="chevron" aria-hidden="true">⌃</span>`;
@@ -447,18 +566,53 @@
     if (!open) return;
     preferenceStatus.hidden = quotaVisibilityChange === null || !p?.preferenceError;
     if (!p?.hasData) {
-      detailsBody.innerHTML = `${quotaDetails()}<div class="section"><div class="heading">当前会话</div>${currentId ? row('Agent 累计工作时长', elapsed) : ''}<div class="note">首次模型请求完成后显示 Token 统计。</div></div>`;
+      const modelHeader = p?.selectedModel ? `<div class="model">${esc(p.selectedModel)}${p.working ? ' · 执行中' : ''}</div>` : '';
+      const estRows = currentId && p?.hasEstimate
+        ? `${row('Agent 累计工作时长', elapsed)}
+           ${row('上下文占用（预估）', `${p.used == null ? '—' : `~${exact(p.used)}`} / ${exact(p.limit || null)} tokens`)}
+           ${row('窗口使用率（预估）', p.percent == null ? (p.limit > 0 ? '—' : '上限待确认') : `~${p.percent.toFixed(1)}%`)}
+           ${row('缓存命中率', '—')}
+           ${row(p.speedSource === 'baseline' ? '生成均速（近期参考）' : '会话生成均速', speedDisplay)}
+           ${p.speedSource === 'baseline' ? row('同模型近期参考样本', `${exact(p.baselineSpeedSampleCount)} 次`) : ''}
+           <div class="note">首轮请求尚未返回，当前先显示同模型近期基线与本轮输入的预估值，请求完成后自动刷新为官方精确统计。${p.error ? ' 连接暂时中断，当前显示最后一次预估。' : ''}</div>`
+        : `${currentId ? row('Agent 累计工作时长', elapsed) : ''}
+           ${p?.limit > 0 ? row('模型上下文预算', `${exact(p.limit)} tokens`) : ''}
+           ${p?.speedSource === 'baseline' ? row('同模型近期参考均速', `~${rate(p.speed)}`) : ''}
+           <div class="note">${currentId ? '首次模型请求完成后显示官方 Token 统计。' : '发送消息后即刻显示预估上下文与参考速度，首次请求完成后刷新为精确统计。'}</div>`;
+      detailsBody.innerHTML = `${quotaDetails()}<div class="section"><div class="heading">当前会话</div>${modelHeader}${estRows}</div>`;
       position();
       return;
     }
     const scrollTop = popover.scrollTop;
+    const contextRowLabel = p.usedEstimated ? '上下文占用（预估）' : '上下文占用';
+    const contextRowValue = `${p.usedEstimated ? '~' : ''}${exact(p.used)} / ${exact(p.limit || null)} tokens`;
+    const speedRowLabel = p.speedSource === 'session-short'
+      ? '生成均速（短样本暂估）'
+      : p.speedSource === 'baseline'
+        ? '生成均速（近期参考）'
+        : '会话生成均速';
+    const speedSampleRow = p.speedSource === 'session'
+      ? row('有效样本数', `${exact(p.speedSampleCount)} 次`)
+      : p.speedSource === 'session-short'
+        ? row('本会话短样本数', `${exact(p.shortSpeedSampleCount)} 次（待长回复校准）`)
+        : p.speedSource === 'baseline'
+          ? row('同模型近期参考样本', `${exact(p.baselineSpeedSampleCount)} 次`)
+          : row('有效样本数', '0 次');
+    const contextEstimateNote = p.usedEstimated
+      ? ` 当前包含未入账新增输入估算（上次实测 ${exact(p.exactUsed)} + 约 ${exact(p.pendingTokens)}），本次请求完成后自动校准。`
+      : '';
+    const speedNote = p.speedSource === 'baseline'
+      ? '当前模型档位在本会话尚无有效样本，暂以同模型近期跨会话均速作为参考，获得本会话样本后自动切换。'
+      : p.speedSource === 'session-short'
+        ? '当前仅收集到较短的流式请求，先以短样本暂估速度，出现 2 秒以上流式回复后自动切换为正式均速。'
+        : '均速按当前模型和思考档位的总输出（含思考）与流式耗时计算。计时过短或缺失的请求跳过，首 token 等待单独显示。';
     detailsBody.innerHTML = `${quotaDetails()}
       <div class="section">
         <div class="heading">当前会话</div>
         <div class="model">${esc(p.selectedModel || p.model)}${p.working ? ' · 执行中' : ''}</div>
         ${row('Agent 累计工作时长', elapsed)}
-        ${row('上下文占用', `${exact(p.used)} / ${exact(p.limit || null)} tokens`)}
-        ${row('窗口使用率', p.percent == null ? '上限待确认' : `${p.percent.toFixed(1)}%`)}
+        ${row(contextRowLabel, contextRowValue)}
+        ${row('窗口使用率', p.percent == null ? '上限待确认' : `${p.usedEstimated ? '~' : ''}${p.percent.toFixed(1)}%`)}
         ${row('最近请求实际输入', `${exact(p.actualInput)} tokens`)}
         ${row('其中缓存读取', `${exact(p.cache)} tokens`)}
         ${row('缓存命中率（最近请求）', cachePercent(p), '缓存读取 ÷（新增输入 + 缓存读取），按输入 token 占比计算。')}
@@ -468,8 +622,8 @@
           ${row('本轮模型请求', `${p.turnRequestCount} 次`)}
         </div>
         <div class="section">
-          ${row('会话生成均速', rate(p.speed))}
-          ${row('有效样本数', `${exact(p.speedSampleCount)} 次`)}
+          ${row(speedRowLabel, speedDisplay)}
+          ${speedSampleRow}
           ${row('最近一次生成速度', rate(p.latestSpeed))}
           ${row('最近首 token 等待', seconds(p.ttft))}
           ${row('最近流式输出耗时', seconds(p.stream))}
@@ -479,8 +633,8 @@
           ${row('会话累计输出', `${exact(p.sessionOutput)} tokens`)}
           ${row('会话模型请求', `${p.requestCount} 次`)}
         </div>
-        <p class="note">均速按当前模型和思考档位的总输出（含思考）与流式耗时计算。计时过短或缺失的请求跳过，首 token 等待单独显示。</p>
-        <p class="note">上下文使用平台最近请求的估算，包含系统与工具开销。${p.modelChanged ? ` 上下文用量与缓存来自 ${esc(p.model)} 的最近请求。` : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p>
+        <p class="note">${esc(speedNote)}</p>
+        <p class="note">上下文使用平台最近请求的估算，包含系统与工具开销。${esc(contextEstimateNote)}${p.modelChanged ? ` 上下文用量与缓存来自 ${esc(p.model)} 的最近请求。` : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p>
         <p class="note">本机只读 · ${new Date(p.updatedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false })} 更新</p>
       </div>`;
     popover.scrollTop = scrollTop;
@@ -519,6 +673,12 @@
       inspect();
       if (p.showClaudeGptQuota === quotaVisibilityChange) quotaVisibilityChange = null;
       showClaudeGptQuota = quotaVisibilityChange ?? (p.showClaudeGptQuota !== false);
+      if (p.modelMeta) lastModelMeta = p.modelMeta;
+      if (p.cid && (p.hasData || p.hasEstimate)) {
+        payloadCache.delete(p.cid);
+        payloadCache.set(p.cid, p);
+        while (payloadCache.size > 12) payloadCache.delete(payloadCache.keys().next().value);
+      }
       if (p.cid === currentId) payload = p;
       render();
     },

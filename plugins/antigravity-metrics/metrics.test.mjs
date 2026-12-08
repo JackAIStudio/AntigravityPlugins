@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Collector, fields, parseRecord, summarize } from './metrics.mjs';
+import { Collector, cleanModelLabel, estimateTokensFromText, fields, normalizeModel, parseRecord, summarize } from './metrics.mjs';
 
 const v = value => { let n = BigInt(value), a = []; do { let x = Number(n & 127n); n >>= 7n; a.push(n ? x | 128 : x); } while (n); return Buffer.from(a); };
 const field = (key, value) => typeof value === 'number' || typeof value === 'bigint' ? Buffer.concat([v(key * 8), v(value)]) : Buffer.concat([v(key * 8 + 2), v(value.length), value]);
@@ -174,6 +174,148 @@ test('work time merges model and tool execution, follows live steps and excludes
     assert.equal(collector.read(cid, '', []).workSeconds, 13);
   } finally {
     db.close();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+
+test('model label cleaning strips Antigravity 2.38 in-flight suffix while preserving decimal versions', () => {
+  const polluted = 'Select model, current: Gemini 4 Neon Extra High. Applies to /btw and messages sent after this turn';
+  assert.equal(cleanModelLabel(polluted), 'Gemini 4 Neon Extra High');
+  assert.equal(normalizeModel(polluted), normalizeModel('Gemini 4 Neon (XHigh)'));
+
+  const decimalModel = 'Select model, current: Claude Opus 5.5 (High). Applies to /btw and messages sent after this turn';
+  assert.equal(cleanModelLabel(decimalModel), 'Claude Opus 5.5 (High)');
+  assert.equal(normalizeModel(decimalModel), normalizeModel('Claude Opus 5.5 (High)'));
+  assert.equal(cleanModelLabel('Gemini 3.5 Flash Lite'), 'Gemini 3.5 Flash Lite');
+
+  const r = { ...parseRecord({ idx: 0, data: sample({ used: 264000, limit: 512000, output: 1200 }) }), model: 'Gemini 4 Neon (XHigh)', stream: 10 };
+  const s = summarize([r], {
+    selectedModel: polluted,
+    catalog: [{ label: 'Gemini 4 Neon (XHigh)', limit: 512000 }],
+    working: true,
+  });
+  assert.equal(s.modelChanged, false);
+  assert.equal(s.limit, 512000);
+  assert.equal(s.speed, 120);
+  assert.equal(s.speedSource, 'session');
+  assert.equal(s.speedEstimated, false);
+});
+
+test('speed falls back cleanly from session samples to short samples and cross-session baseline', () => {
+  const base = parseRecord({ idx: 0, data: sample({ output: 300 }) });
+  const short1 = { ...base, idx: 0, model: 'Gemini 4 Neon (XHigh)', output: 360, stream: 1.8 };
+  const short2 = { ...base, idx: 1, model: 'Gemini 4 Neon (XHigh)', output: 240, stream: 1.2 };
+  const burst = { ...base, idx: 2, model: 'Gemini 4 Neon (XHigh)', output: 500, stream: 0.4 };
+  const baselines = {
+    byModel: {
+      gemini4neonxhigh: { speed: 125, speedSampleCount: 40, initialContext: 25000, initialContextSamples: 5 },
+      gemini4hydrogenxhigh: { speed: 270, speedSampleCount: 12, initialContext: 30000, initialContextSamples: 2 },
+    },
+    globalInitialContext: 25000,
+  };
+
+  // Only short valid streams (0.8s..2s) -> session-short estimate
+  const shortOnly = summarize([short1, short2], { selectedModel: 'Gemini 4 Neon (XHigh)', baselines });
+  assert.equal(shortOnly.speedSource, 'session-short');
+  assert.equal(shortOnly.speedEstimated, true);
+  assert.equal(shortOnly.speed, 600 / 3);
+  assert.equal(shortOnly.speedSampleCount, 0);
+  assert.equal(shortOnly.shortSpeedSampleCount, 2);
+
+  // Only <0.8s burst -> ignore burst and fall back to same-model cross-session baseline
+  const burstOnly = summarize([burst], { selectedModel: 'Gemini 4 Neon (XHigh)', baselines });
+  assert.equal(burstOnly.speedSource, 'baseline');
+  assert.equal(burstOnly.speedEstimated, true);
+  assert.equal(burstOnly.speed, 125);
+  assert.equal(burstOnly.baselineSpeedSampleCount, 40);
+
+  // Switching to another model uses that model's baseline instead of blanking out
+  const switched = summarize([short1], {
+    selectedModel: 'Gemini 4 Hydrogen Extra High',
+    catalog: [{ label: 'Gemini 4 Hydrogen (XHigh)', limit: 512000 }],
+    baselines,
+  });
+  assert.equal(switched.speedSource, 'baseline');
+  assert.equal(switched.speed, 270);
+  assert.equal(switched.limit, 512000);
+
+  // Once a >=2s sample arrives, immediately upgrades to exact session speed
+  const longSample = { ...base, idx: 3, model: 'Gemini 4 Neon (XHigh)', output: 1000, stream: 8 };
+  const exact = summarize([short1, short2, longSample], { selectedModel: 'Gemini 4 Neon (XHigh)', baselines });
+  assert.equal(exact.speedSource, 'session');
+  assert.equal(exact.speedEstimated, false);
+  assert.equal(exact.speed, 125);
+  assert.equal(exact.speedSampleCount, 1);
+});
+
+test('collector estimates first-turn context and in-flight deltas from local baselines and pending steps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-progressive-test-'));
+  const historyCid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const freshCid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const catalog = [{ label: 'Gemini 4 Carbon (High)', limit: 512000 }];
+  const userPayload = text => message([[1, 14], [19, message([[2, Buffer.from(text)]])]]);
+  const promptText = '请帮我分析这个项目的架构设计与性能瓶颈，重点检查数据库查询路径、缓存失效机制和前端渲染频率。'.repeat(6);
+  const expectedPromptTokens = estimateTokensFromText(promptText);
+  assert.ok(expectedPromptTokens >= 100);
+
+  const histDb = new DatabaseSync(path.join(dir, `${historyCid}.db`));
+  const freshDb = new DatabaseSync(path.join(dir, `${freshCid}.db`));
+  try {
+    const schema = `CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);`;
+    histDb.exec(schema);
+    histDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, stepTiming({ created: 0 }), userPayload('hello'));
+    histDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 56000, limit: 512000, output: 1000, step: 1 }));
+
+    freshDb.exec(schema);
+    freshDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, stepTiming({ created: 10 }), userPayload(promptText));
+
+    const collector = new Collector(dir);
+
+    // Empty cid (new conversation page before send) provides modelMeta for zero-latency transition
+    const beforeSend = collector.read('', 'Gemini 4 Carbon (High)', catalog, { working: false });
+    assert.equal(beforeSend.hasData, false);
+    assert.equal(beforeSend.hasEstimate, false);
+    assert.equal(beforeSend.limit, 512000);
+    assert.equal(beforeSend.modelMeta.baselineInitialContext, 56000);
+    assert.ok(Math.abs(beforeSend.modelMeta.baselineSpeed - 1000 / 9.686850792) < 0.01);
+
+    // New conversation after sending first prompt (no gen_metadata yet) shows cold-estimate + baseline speed
+    const firstTurn = collector.read(freshCid, 'Gemini 4 Carbon (High)', catalog, { working: true });
+    assert.equal(firstTurn.hasData, false);
+    assert.equal(firstTurn.hasEstimate, true);
+    assert.equal(firstTurn.contextSource, 'cold-estimate');
+    assert.equal(firstTurn.usedEstimated, true);
+    assert.equal(firstTurn.used, 56000 + expectedPromptTokens);
+    assert.equal(firstTurn.limit, 512000);
+    assert.equal(firstTurn.speedSource, 'baseline');
+    assert.equal(firstTurn.speedEstimated, true);
+
+    // Once first gen_metadata completes, switches cleanly to exact values
+    freshDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 58000, limit: 512000, output: 900, step: 1 }));
+    const afterFirst = collector.read(freshCid, 'Gemini 4 Carbon (High)', catalog, { working: false });
+    assert.equal(afterFirst.hasData, true);
+    assert.equal(afterFirst.contextSource, 'exact');
+    assert.equal(afterFirst.usedEstimated, false);
+    assert.equal(afterFirst.used, 58000);
+    assert.equal(afterFirst.speedSource, 'session');
+    assert.equal(afterFirst.speedEstimated, false);
+
+    // Sending a second substantial prompt while working overlays pending delta; stopping reverts to exact
+    freshDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(2, 14, 3, stepTiming({ created: 30 }), userPayload(promptText));
+    const duringSecond = collector.read(freshCid, 'Gemini 4 Carbon (High)', catalog, { working: true });
+    assert.equal(duringSecond.contextSource, 'turn-estimate');
+    assert.equal(duringSecond.usedEstimated, true);
+    assert.equal(duringSecond.exactUsed, 58000);
+    assert.equal(duringSecond.used, 58000 + expectedPromptTokens);
+
+    const idleAgain = collector.read(freshCid, 'Gemini 4 Carbon (High)', catalog, { working: false });
+    assert.equal(idleAgain.contextSource, 'exact');
+    assert.equal(idleAgain.usedEstimated, false);
+    assert.equal(idleAgain.used, 58000);
+  } finally {
+    histDb.close();
+    freshDb.close();
     fs.rmSync(dir, { recursive: true });
   }
 });

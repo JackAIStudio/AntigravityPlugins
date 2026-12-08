@@ -115,7 +115,7 @@ async function update(session, hub) {
     try { p = collector.read(view.cid, view.selectedModel, catalog, { working: view.working, now }); }
     catch {
       const last = session.lastPayload;
-      const sameScope = last && last.cid === view.cid && last.selectedModel === view.selectedModel;
+      const sameScope = last && last.cid === view.cid;
       p = { ...(sameScope ? last : {}), error: true };
     }
     p = { ...p, cid: view.cid, working: view.working, updatedAt: now, quotas: quotas.read(hub), showClaudeGptQuota, preferenceError };
@@ -161,6 +161,6 @@ async function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity context meter 1.6.1 started with session work time and background tasks');
+log('Antigravity context meter 1.7.0 started with progressive estimates, session work time and background tasks');
 const timer = setInterval(tick, 1200);
 await tick();
