@@ -1,9 +1,9 @@
 {
   "name": "antigravity-convo-drop",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "在 Antigravity 桌面版中将侧边栏会话拖入输入框区域，直接插入原生的 @conversation 引用，同时保留拖向对话区的原生分屏与侧边栏排序",
+  "description": "在 Antigravity 桌面版中全方位增强会话引用：拖拽引用（含打包多拖）、侧边栏菜单一键新会话并引用、⌘/⇧多选暂存篮子底部栏与全局 ⌥⇧R 多选搜索面板",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "check": "node --check client.js && node --check convo-drop.mjs && node --check daemon.mjs && node --check manage.mjs",
