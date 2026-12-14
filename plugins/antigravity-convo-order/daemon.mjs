@@ -5,6 +5,8 @@ import { installConversationOrder } from './client.mjs';
 import { createOrderModel } from './order.mjs';
 import { discoverHubs, installedVersion, isSupported } from './runtime.mjs';
 
+const VERSION = '2.0.0';
+const BUILD = '2.0.0-3';
 const dataRoot = path.join(os.homedir(), '.gemini/antigravity');
 const appSupport = path.join(os.homedir(), 'Library/Application Support/Antigravity');
 const source = `(${installConversationOrder})(window, (${createOrderModel})())`;
@@ -60,7 +62,7 @@ async function attach(target, hub) {
 }
 
 async function sync(session) {
-  const guard = `location.origin === ${JSON.stringify(session.origin)} && document.readyState !== 'loading' && window.__APP_CONFIG__?.appVersion === '2.38.0' && !${CLIENT}`;
+  const guard = `location.origin === ${JSON.stringify(session.origin)} && document.readyState !== 'loading' && window.__APP_CONFIG__?.productName === 'antigravity' && ${CLIENT}?.build !== ${JSON.stringify(BUILD)}`;
   const probe = await session.send('Runtime.evaluate', { expression: guard, returnByValue: true });
   if (!stopped && probe.result?.value) {
     await session.send('Runtime.evaluate', { expression: `if (${guard}) { ${source} }` });
@@ -117,6 +119,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity Convo Order 1.0.0 started; local only');
+log(`Antigravity Convo Order ${VERSION} started; local only`);
 const timer = setInterval(tick, 2000);
 await tick();

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const minSupportedVersion = '2.38.0';
+
 export function installedVersion(app = '/Applications/Antigravity.app') {
   try {
     const xml = fs.readFileSync(path.join(app, 'Contents/Info.plist'), 'utf8');
@@ -10,8 +12,21 @@ export function installedVersion(app = '/Applications/Antigravity.app') {
   }
 }
 
-export const supportedVersion = '2.38.0';
-export const isSupported = version => version === supportedVersion;
+export function parseVersion(version) {
+  const match = String(version || '').trim().match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3] || 0)];
+}
+
+export function isSupported(version) {
+  const current = parseVersion(version);
+  const minimum = parseVersion(minSupportedVersion);
+  if (!current || !minimum) return false;
+  for (let i = 0; i < 3; i++) {
+    if (current[i] !== minimum[i]) return current[i] > minimum[i];
+  }
+  return true;
+}
 
 export function discoverHubs(dataRoot) {
   const dir = path.join(dataRoot, 'daemon');

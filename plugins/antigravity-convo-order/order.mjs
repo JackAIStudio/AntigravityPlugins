@@ -1,5 +1,28 @@
 // Kept self-contained so the local renderer and the Node tests run the same functions.
 export function createOrderModel() {
+  const unmanagedGroups = new Set([
+    'pinned',
+    'all',
+    'section-coordinator',
+    'section-team-agents',
+    'main-section-header',
+  ]);
+
+  function resolveScope(groupId) {
+    if (typeof groupId !== 'string' || !groupId) return null;
+    if (groupId === 'standalone') return 'standalone';
+    if (unmanagedGroups.has(groupId) || groupId.startsWith('convgroup:')) return null;
+    return 'projects';
+  }
+
+  function readScopeMode(getRaw, scope) {
+    if (scope !== 'standalone' && scope !== 'projects') return 'recent';
+    const scoped = getRaw(`mode.${scope}`);
+    if (scoped === 'manual' || scoped === 'recent') return scoped;
+    const legacy = getRaw('mode');
+    return legacy === 'manual' ? 'manual' : 'recent';
+  }
+
   function readOrder(raw) {
     try {
       const value = JSON.parse(raw);
@@ -44,11 +67,12 @@ export function createOrderModel() {
   }
 
   // The native list supplies full groups alongside a paginated flat list.
-  // Refill only ordinary row slots. Native section headers, pinned folders,
-  // counts, virtual scrolling and the Show More control keep their own items.
-  function projectRows(list, getOrder) {
+  // Refill only ordinary row slots for enabled groups. Native section headers,
+  // pinned folders, counts, virtual scrolling and Show More keep their own items.
+  function projectRows(list, getOrder, isGroupEnabled = () => true) {
     const changed = new Map();
     const groups = list.groups.map(group => {
+      if (!resolveScope(group.id) || !isGroupEnabled(group.id)) return group;
       const items = sortItems(group.items, getOrder(group.id));
       if (items === group.items) return group;
       changed.set(group.id, { items, next: 0 });
@@ -65,5 +89,52 @@ export function createOrderModel() {
     return { ...list, groups, flatItems };
   }
 
-  return { readOrder, includeNew, move, projectRows };
+  // Compute the target slot index inside a contiguous group range using static
+  // slot bounds [top, top + height) so 150ms row transitions never oscillate.
+  function computeDropSlot(slots, relY) {
+    if (!Array.isArray(slots) || !slots.length) return null;
+    if (relY < slots[0].top) return slots[0].index;
+    for (const slot of slots) {
+      if (relY < slot.top + slot.height) return slot.index;
+    }
+    return slots[slots.length - 1].index;
+  }
+
+  // Reorder only the dragged row inside its own contiguous visible group range
+  // so WJd renders the native dashed placeholder slot and smooth row shift.
+  function previewDragItems(flatItems, groupId, draggedId, targetSlotIndex) {
+    if (!groupId || !draggedId || !Number.isInteger(targetSlotIndex) || targetSlotIndex < 0) return flatItems;
+    const rowPositions = [];
+    let fromSlot = -1;
+    for (let i = 0; i < flatItems.length; i++) {
+      const item = flatItems[i];
+      if (item.type === 'row' && !item.folderId && item.groupId === groupId) {
+        if (item.cascadeId === draggedId) fromSlot = rowPositions.length;
+        rowPositions.push(i);
+      }
+    }
+    if (fromSlot < 0 || rowPositions.length < 2) return flatItems;
+    const clamped = Math.max(0, Math.min(targetSlotIndex, rowPositions.length - 1));
+    if (clamped === fromSlot) return flatItems;
+    const rows = rowPositions.map(pos => flatItems[pos]);
+    const [draggedRow] = rows.splice(fromSlot, 1);
+    rows.splice(clamped, 0, draggedRow);
+    const next = flatItems.slice();
+    for (let i = 0; i < rowPositions.length; i++) {
+      next[rowPositions[i]] = rows[i];
+    }
+    return next;
+  }
+
+  return {
+    resolveScope,
+    readScopeMode,
+    readOrder,
+    includeNew,
+    sortItems,
+    move,
+    projectRows,
+    computeDropSlot,
+    previewDragItems,
+  };
 }
