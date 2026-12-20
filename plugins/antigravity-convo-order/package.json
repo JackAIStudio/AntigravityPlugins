@@ -1,6 +1,6 @@
 {
   "name": "antigravity-convo-order",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
   "description": "在 Antigravity 侧边栏 Conversations 与 Projects 标题栏一键独立切换会话手动排序与最近更新",

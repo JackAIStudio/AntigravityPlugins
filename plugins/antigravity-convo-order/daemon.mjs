@@ -5,8 +5,8 @@ import { installConversationOrder } from './client.mjs';
 import { createOrderModel } from './order.mjs';
 import { discoverHubs, installedVersion, isSupported } from './runtime.mjs';
 
-const VERSION = '2.0.0';
-const BUILD = '2.0.0-3';
+const VERSION = '2.0.1';
+const BUILD = '2.0.1-1';
 const dataRoot = path.join(os.homedir(), '.gemini/antigravity');
 const appSupport = path.join(os.homedir(), 'Library/Application Support/Antigravity');
 const source = `(${installConversationOrder})(window, (${createOrderModel})())`;

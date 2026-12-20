@@ -69,23 +69,83 @@ export function createOrderModel() {
   // The native list supplies full groups alongside a paginated flat list.
   // Refill only ordinary row slots for enabled groups. Native section headers,
   // pinned folders, counts, virtual scrolling and Show More keep their own items.
+  // Never drop a conversation that is already present in flatItems even if
+  // list.groups lags behind or omits a group.
   function projectRows(list, getOrder, isGroupEnabled = () => true) {
+    const visibleByGroup = new Map();
+    for (const row of list.flatItems) {
+      if (row.type !== 'row' || row.folderId) continue;
+      if (!resolveScope(row.groupId) || !isGroupEnabled(row.groupId)) continue;
+      let ids = visibleByGroup.get(row.groupId);
+      if (!ids) {
+        ids = [];
+        visibleByGroup.set(row.groupId, ids);
+      }
+      ids.push(row.cascadeId);
+    }
+
+    function ensureVisibleIncluded(items, visibleIds) {
+      if (!visibleIds || !visibleIds.length) return items;
+      const known = new Set(items.map(it => it.cascadeId));
+      const missing = [];
+      for (const id of visibleIds) {
+        if (!known.has(id)) {
+          known.add(id);
+          missing.push({ cascadeId: id });
+        }
+      }
+      return missing.length ? [...missing, ...items] : items;
+    }
+
+    function differsFromVisible(items, visibleIds) {
+      if (!visibleIds || !visibleIds.length) return false;
+      for (let i = 0; i < visibleIds.length; i++) {
+        if (items[i]?.cascadeId !== visibleIds[i]) return true;
+      }
+      return false;
+    }
+
     const changed = new Map();
+    const seenGroups = new Set();
+    let groupsChanged = false;
+
     const groups = list.groups.map(group => {
+      seenGroups.add(group.id);
       if (!resolveScope(group.id) || !isGroupEnabled(group.id)) return group;
-      const items = sortItems(group.items, getOrder(group.id));
-      if (items === group.items) return group;
-      changed.set(group.id, { items, next: 0 });
-      return { ...group, items };
+      const visibleIds = visibleByGroup.get(group.id);
+      const completeItems = ensureVisibleIncluded(group.items, visibleIds);
+      const items = sortItems(completeItems, getOrder(group.id));
+      if (differsFromVisible(items, visibleIds)) {
+        changed.set(group.id, { items, next: 0 });
+      }
+      if (items !== group.items) {
+        groupsChanged = true;
+        return { ...group, items };
+      }
+      return group;
     });
-    if (!changed.size) return list;
-    const flatItems = list.flatItems.map(row => {
-      if (row.type !== 'row' || row.folderId) return row;
-      const group = changed.get(row.groupId);
-      if (!group) return row;
-      const id = group.items[group.next++]?.cascadeId;
-      return id && id !== row.cascadeId ? { ...row, id, cascadeId: id } : row;
-    });
+
+    for (const [groupId, visibleIds] of visibleByGroup) {
+      if (seenGroups.has(groupId)) continue;
+      const fallbackItems = visibleIds.map(cascadeId => ({ cascadeId }));
+      const items = sortItems(fallbackItems, getOrder(groupId));
+      if (differsFromVisible(items, visibleIds)) {
+        changed.set(groupId, { items, next: 0 });
+      }
+    }
+
+    if (!changed.size && !groupsChanged) return list;
+
+    const flatItems = changed.size
+      ? list.flatItems.map(row => {
+          if (row.type !== 'row' || row.folderId) return row;
+          const group = changed.get(row.groupId);
+          if (!group) return row;
+          const id = group.items[group.next++]?.cascadeId;
+          return id && id !== row.cascadeId ? { ...row, id, cascadeId: id } : row;
+        })
+      : list.flatItems;
+
     return { ...list, groups, flatItems };
   }
 

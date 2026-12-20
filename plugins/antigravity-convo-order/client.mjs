@@ -2,8 +2,9 @@
 // attributes instead of minified global names so it survives 2.39.0+ updates.
 export function installConversationOrder(host, model) {
   const key = '__antigravityConvoOrderV1';
-  const VERSION = '2.0.0';
-  const BUILD = '2.0.0-3';
+  const VERSION = '2.0.1';
+  const BUILD = '2.0.1-1';
+  const WRAPPER_DISPLAY_NAME = 'AntigravityConvoOrderList';
   if (host[key]?.build === BUILD) return;
   if (host.top !== host || !['localhost', '127.0.0.1'].includes(host.location.hostname)) return;
   const config = host.__APP_CONFIG__;
@@ -32,6 +33,8 @@ export function installConversationOrder(host, model) {
     archivedOnly: false,
     inboxMode: false,
     managedGroupCount: 0,
+    ownerFound: false,
+    ownerComplete: false,
   };
   const lastPointer = { x: 0, y: 0, valid: false };
 
@@ -232,42 +235,140 @@ export function installConversationOrder(host, model) {
     return hasCascadeItems;
   }
 
-  function readGroupsFromSingleFiber(fiber, flatItems) {
-    if (!fiber) return null;
+  function isOwnWrapperFiber(fiber) {
+    const type = fiber?.type;
+    if (typeof type !== 'function') return false;
+    return Boolean(type.__agConvoOrderWrapper || type.displayName === WRAPPER_DISPLAY_NAME);
+  }
+
+  function buildVisibleRowIndex(flatItems) {
+    const byGroup = new Map();
+    for (const r of flatItems) {
+      if (r.type !== 'row' || r.folderId || !model.resolveScope(r.groupId)) continue;
+      let set = byGroup.get(r.groupId);
+      if (!set) {
+        set = new Set();
+        byGroup.set(r.groupId, set);
+      }
+      set.add(r.cascadeId);
+    }
+    return byGroup;
+  }
+
+  function countGroupCoverage(groups, visibleByGroup) {
+    if (!visibleByGroup || !visibleByGroup.size) return 0;
+    let hit = 0;
+    for (const g of groups) {
+      const visible = visibleByGroup.get(g.id);
+      if (!visible) continue;
+      for (const it of g.items) {
+        if (visible.has(it.cascadeId)) hit++;
+      }
+    }
+    return hit;
+  }
+
+  function readGroupsFromSingleFiber(fiber, flatItems, visibleByGroup) {
+    if (!fiber || isOwnWrapperFiber(fiber)) return null;
+    let directDepGroups = null;
+    let directDepCoverage = -1;
+    let directDepScore = -1;
     let best = null;
+    let bestCoverage = -1;
     let bestScore = -1;
     let flatMatch = false;
+
     for (let h = fiber.memoizedState; h; h = h.next) {
       const state = h.memoizedState;
       if (!Array.isArray(state) || state.length !== 2) continue;
       const val = state[0];
-      if (val === flatItems) flatMatch = true;
+      const deps = state[1];
+
+      if (val === flatItems) {
+        flatMatch = true;
+        if (Array.isArray(deps)) {
+          for (const dep of deps) {
+            if (!isFullGroupsArray(dep)) continue;
+            const coverage = countGroupCoverage(dep, visibleByGroup);
+            const itemTotal = dep.reduce((sum, g) => sum + g.items.length, 0);
+            const score = dep.length * 100000 + itemTotal;
+            if (coverage > directDepCoverage || (coverage === directDepCoverage && score > directDepScore)) {
+              directDepGroups = dep;
+              directDepCoverage = coverage;
+              directDepScore = score;
+            }
+          }
+        }
+      }
+
       if (isFullGroupsArray(val)) {
+        const coverage = countGroupCoverage(val, visibleByGroup);
         const itemTotal = val.reduce((sum, g) => sum + g.items.length, 0);
         const score = val.length * 100000 + itemTotal;
-        if (score > bestScore) {
+        if (coverage > bestCoverage || (coverage === bestCoverage && score > bestScore)) {
           best = val;
+          bestCoverage = coverage;
           bestScore = score;
         }
       }
     }
-    return best ? { groups: best, flatMatch } : null;
+
+    if (directDepGroups) {
+      return { groups: directDepGroups, flatMatch: true, directDep: true, coverage: directDepCoverage };
+    }
+    return best ? { groups: best, flatMatch, directDep: false, coverage: bestCoverage } : null;
   }
 
-  function findOwnerFiber(flatItems) {
-    const check = f => {
-      if (!f) return false;
-      return Boolean(readGroupsFromSingleFiber(f, flatItems) || readGroupsFromSingleFiber(f.alternate, flatItems));
-    };
-    if (check(cachedOwnerFiber)) return cachedOwnerFiber;
+  function walkOwnerCandidates(flatItems, visibleByGroup) {
     const listDom = host.document.querySelector('[data-testid="conversation-list-sidebar"]');
     let f = getFiber(listDom);
-    for (let i = 0; i < 16 && f; i++, f = f.return) {
-      if (check(f)) {
-        cachedOwnerFiber = f;
-        return f;
+    let passedWrapper = false;
+    let fallback = null;
+    let fallbackCoverage = -1;
+
+    for (let i = 0; i < 40 && f; i++, f = f.return) {
+      if (isOwnWrapperFiber(f)) {
+        passedWrapper = true;
+        continue;
+      }
+      if (typeof f.type !== 'function') continue;
+
+      const primary = readGroupsFromSingleFiber(f, flatItems, visibleByGroup);
+      const alt = readGroupsFromSingleFiber(f.alternate, flatItems, visibleByGroup);
+      if (!primary && !alt) continue;
+
+      if (primary?.directDep || alt?.directDep) {
+        return { fiber: f, primary, alt, matchedFlat: true };
+      }
+      if (primary?.flatMatch || alt?.flatMatch) {
+        return { fiber: f, primary, alt, matchedFlat: true };
+      }
+      if (passedWrapper) {
+        const cov = Math.max(primary?.coverage ?? -1, alt?.coverage ?? -1);
+        if (!fallback || cov > fallbackCoverage) {
+          fallback = { fiber: f, primary, alt, matchedFlat: false };
+          fallbackCoverage = cov;
+        }
       }
     }
+    return fallback;
+  }
+
+  function resolveOwnerSnapshot(flatItems) {
+    const visibleByGroup = buildVisibleRowIndex(flatItems);
+    if (cachedOwnerFiber && !isOwnWrapperFiber(cachedOwnerFiber)) {
+      const primary = readGroupsFromSingleFiber(cachedOwnerFiber, flatItems, visibleByGroup);
+      const alt = readGroupsFromSingleFiber(cachedOwnerFiber.alternate, flatItems, visibleByGroup);
+      if (primary?.flatMatch || alt?.flatMatch) {
+        return { fiber: cachedOwnerFiber, primary, alt, matchedFlat: true };
+      }
+    }
+    const found = walkOwnerCandidates(flatItems, visibleByGroup);
+    if (found) {
+      cachedOwnerFiber = found.fiber;
+      return found;
+    }
+    cachedOwnerFiber = null;
     return null;
   }
 
@@ -285,31 +386,30 @@ export function installConversationOrder(host, model) {
     return [...map.entries()].map(([id, items]) => ({ id, items }));
   }
 
-  function resolveFullGroups(flatItems) {
-    const owner = findOwnerFiber(flatItems);
-    if (owner) {
-      const primary = readGroupsFromSingleFiber(owner, flatItems);
-      const alt = readGroupsFromSingleFiber(owner.alternate, flatItems);
-      if (primary?.flatMatch) return primary.groups;
-      if (alt?.flatMatch) return alt.groups;
-      if (primary && alt) {
-        const rowIds = new Set();
-        for (const r of flatItems) if (r.type === 'row' && !r.folderId && model.resolveScope(r.groupId)) rowIds.add(r.cascadeId);
-        const countCovered = groups => {
-          let hit = 0;
-          for (const g of groups) for (const it of g.items) if (rowIds.has(it.cascadeId)) hit++;
-          return hit;
-        };
-        return countCovered(alt.groups) > countCovered(primary.groups) ? alt.groups : primary.groups;
-      }
-      if (primary) return primary.groups;
-      if (alt) return alt.groups;
+  function pickGroupsFromSnapshot(snapshot) {
+    if (!snapshot) return null;
+    const { primary, alt } = snapshot;
+    if (primary?.directDep && !alt?.directDep) return primary.groups;
+    if (alt?.directDep && !primary?.directDep) return alt.groups;
+    if (primary?.flatMatch && !alt?.flatMatch) return primary.groups;
+    if (alt?.flatMatch && !primary?.flatMatch) return alt.groups;
+    if (primary && alt) {
+      return alt.coverage > primary.coverage ? alt.groups : primary.groups;
     }
-    return deriveGroupsFromFlatItems(flatItems);
+    return primary?.groups || alt?.groups || null;
+  }
+
+  function resolveFullGroups(flatItems) {
+    const snapshot = resolveOwnerSnapshot(flatItems);
+    const groups = pickGroupsFromSnapshot(snapshot);
+    if (groups) {
+      return { groups, complete: Boolean(snapshot?.matchedFlat), fromOwner: true };
+    }
+    return { groups: deriveGroupsFromFlatItems(flatItems), complete: false, fromOwner: false };
   }
 
   function syncNativeDragRowIds(nativeFlatItems, projectedFlatItems) {
-    const owner = findOwnerFiber(nativeFlatItems);
+    const owner = resolveOwnerSnapshot(nativeFlatItems)?.fiber;
     if (!owner) return;
     const nativeIds = [];
     const nativeSet = new Set();
@@ -336,8 +436,12 @@ export function installConversationOrder(host, model) {
         const s = h.memoizedState;
         if (s && typeof s === 'object' && Object.keys(s).length === 1 && Array.isArray(s.current)) {
           const arr = s.current;
-          if (arr.length === nativeIds.length && arr[0] === first && arr[arr.length - 1] === last) {
-            s.current = [...arr, ...missing];
+          if (arr.length >= nativeIds.length && arr[0] === first && arr[nativeIds.length - 1] === last) {
+            const existing = new Set(arr);
+            const toAdd = missing.filter(id => !existing.has(id));
+            if (toAdd.length) {
+              s.current = [...arr, ...toAdd];
+            }
           }
         }
       }
@@ -542,15 +646,13 @@ export function installConversationOrder(host, model) {
       const dragRef = React.useRef(null);
       const latestProjectedRef = React.useRef(null);
       const latestFullGroupsRef = React.useRef(null);
+      const latestPaginatedGroupsRef = React.useRef(new Set());
       const latestHoveredRef = React.useRef(props.hoveredDropSectionId);
       latestHoveredRef.current = props.hoveredDropSectionId;
 
       React.useEffect(() => {
         ensureStyle();
         mounted++;
-        if (!cachedOwnerFiber && findOwnerFiber(props.items)) {
-          setOwnerTick(n => n + 1);
-        }
         return () => {
           mounted--;
           tooltip.hide();
@@ -568,12 +670,33 @@ export function installConversationOrder(host, model) {
       const standaloneManual = Boolean(prefs && isProjectGrouping && prefs.isManual('standalone'));
       const projectsManual = Boolean(prefs && isProjectGrouping && prefs.isManual('projects'));
 
-      const fullGroups = React.useMemo(() => {
-        if (!enabled || !isProjectGrouping) return [];
+      const paginatedGroups = React.useMemo(() => {
+        const set = new Set();
+        for (const row of props.items) {
+          if (row.type === 'show-more' && row.groupId) set.add(row.groupId);
+        }
+        return set;
+      }, [props.items]);
+      latestPaginatedGroupsRef.current = paginatedGroups;
+
+      const groupState = React.useMemo(() => {
+        if (!enabled || !isProjectGrouping) return { groups: [], complete: false, fromOwner: false };
         return resolveFullGroups(props.items);
       }, [props.items, isProjectGrouping, revision, ownerTick]);
-      latestFullGroupsRef.current = fullGroups;
+      const fullGroups = groupState.groups;
+      latestFullGroupsRef.current = groupState;
       meta.managedGroupCount = fullGroups.length;
+      meta.ownerFound = groupState.fromOwner;
+      meta.ownerComplete = groupState.complete;
+
+      // On first mount, listDom is not attached during render; resolve the host owner
+      // synchronously before paint so manual ordering immediately uses full groups.
+      React.useLayoutEffect(() => {
+        if (!enabled || !isProjectGrouping || groupState.fromOwner) return;
+        if (resolveOwnerSnapshot(props.items)) {
+          setOwnerTick(n => n + 1);
+        }
+      }, [props.items, isProjectGrouping, groupState.fromOwner]);
 
       // Project manual ordering onto flatItems before applying live drag preview.
       const projectedItems = React.useMemo(() => {
@@ -596,15 +719,17 @@ export function installConversationOrder(host, model) {
       }, [props.items, projectedItems, isProjectGrouping]);
 
       // Persist newly discovered conversations at the top of enabled manual groups.
+      // Skip paginated groups while falling back so truncated slices never scramble initial order.
       React.useEffect(() => {
         if (!enabled || !prefs || !isProjectGrouping) return;
         for (const group of fullGroups) {
           if (!prefs.isGroupManual(group.id)) continue;
+          if (!groupState.fromOwner && paginatedGroups.has(group.id)) continue;
           const saved = prefs.order(group.id);
           const ids = group.items.map(it => it.cascadeId);
           prefs.write(group.id, model.includeNew(saved, ids));
         }
-      }, [prefs, revision, fullGroups, isProjectGrouping, standaloneManual, projectsManual]);
+      }, [prefs, revision, fullGroups, groupState.fromOwner, paginatedGroups, isProjectGrouping, standaloneManual, projectsManual]);
 
       // Track active native drag when dragging a row inside a manual group.
       const draggedRowId = props.draggedRowId ?? null;
@@ -647,7 +772,7 @@ export function installConversationOrder(host, model) {
           return;
         }
 
-        const fullGroup = (latestFullGroupsRef.current || []).find(g => g.id === sourceGroupId);
+        const fullGroup = (latestFullGroupsRef.current?.groups || []).find(g => g.id === sourceGroupId);
         const fullGroupIds = fullGroup ? fullGroup.items.map(it => it.cascadeId) : baseVisibleIds.slice();
 
         const state = {
@@ -742,8 +867,13 @@ export function installConversationOrder(host, model) {
         if (!prefs) return 'recent';
         const nextMode = prefs.toggleScope(scope);
         if (nextMode === 'manual') {
-          for (const group of latestFullGroupsRef.current || []) {
+          const state = latestFullGroupsRef.current;
+          const groups = state?.groups || [];
+          const fromOwner = Boolean(state?.fromOwner);
+          const paginated = latestPaginatedGroupsRef.current || new Set();
+          for (const group of groups) {
             if (model.resolveScope(group.id) !== scope) continue;
+            if (!fromOwner && paginated.has(group.id)) continue;
             const saved = prefs.order(group.id);
             const ids = group.items.map(it => it.cascadeId);
             prefs.write(group.id, model.includeNew(saved, ids));
@@ -787,7 +917,8 @@ export function installConversationOrder(host, model) {
       return origCreateElement(OrigList, finalItems === props.items ? props : { ...props, items: finalItems });
     }
 
-    ConvoOrderList.displayName = 'AntigravityConvoOrderList';
+    ConvoOrderList.displayName = WRAPPER_DISPLAY_NAME;
+    ConvoOrderList.__agConvoOrderWrapper = true;
     return ConvoOrderList;
   }
 
@@ -896,6 +1027,8 @@ export function installConversationOrder(host, model) {
         groupBy: meta.groupBy,
         archivedOnly: meta.archivedOnly,
         managedGroupCount: meta.managedGroupCount,
+        ownerFound: meta.ownerFound,
+        ownerComplete: meta.ownerComplete,
         modes: prefs
           ? {
               standalone: prefs.isManual('standalone') ? 'manual' : 'recent',

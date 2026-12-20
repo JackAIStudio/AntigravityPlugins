@@ -75,7 +75,7 @@ AntigravityPlugins/
 | [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉（含运行中分叉历史回合），并返回原会话 | macOS，Antigravity App 2.32.0+ | 1.0.4 |
 | [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status`，同时在 New Conversation 页面补齐右侧边栏展开按钮 | macOS，Antigravity App 2.32.0+ | 1.0.0 |
 | [antigravity-convo-drop](plugins/antigravity-convo-drop/README.md) | 全方位增强 `@conversation` 会话引用：单/多会话打包拖拽入框、三点/右键菜单一键「新会话并引用」（自动继承项目）、`⌘`/`⇧` 多选暂存篮子底部栏与全局 `⌥⇧R` 多选搜索面板 | macOS，Antigravity App 2.32.0+（已验证 2.39.0） | 2.0.0 |
-| [antigravity-convo-order](plugins/antigravity-convo-order/README.md) | 在侧栏 `Conversations` 与 `Projects` 标题栏右侧（`+` 左边）提供独立一键排序按钮，分别切换手动排序与最近更新并支持原生级拖放与折叠区旧会话提权 | macOS，Antigravity App 2.38.0+（已验证 2.39.0） | 2.0.0 |
+| [antigravity-convo-order](plugins/antigravity-convo-order/README.md) | 在侧栏 `Conversations` 与 `Projects` 标题栏右侧（`+` 左边）提供独立一键排序按钮，分别切换手动排序与最近更新并支持原生级拖放与折叠区旧会话提权 | macOS，Antigravity App 2.38.0+（已验证 2.41.1） | 2.0.1 |
 | [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
 | [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并收起非阻断原生 `Invalid Media` 改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.1.0 |
