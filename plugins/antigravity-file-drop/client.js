@@ -1,7 +1,9 @@
 (() => {
   const KEY = '__antigravityFileDropV1';
   const BINDING = '__antigravityFileDropRequestV1';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
+  const STYLE_ATTR = 'data-ag-file-drop-style';
+  const SUPPRESS_MODAL_ATTR = 'data-ag-file-drop-suppress-limit-modal';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
@@ -71,7 +73,7 @@
   const CLIPBOARD_REQUEST_TIMEOUT_MS = 1200;
   const NOTICE_DURATION_MS = 3200;
   const NOTICE_FADE_MS = 180;
-  const POST_INSERT_ALERT_TAIL_MS = 260;
+  const POST_INSERT_ALERT_TAIL_MS = 450;
 
   let state = { supported: true, message: '' };
   let removed = false;
@@ -79,13 +81,68 @@
   let totalPastesObserved = 0;
   let totalInserted = 0;
   let totalDismissedAlerts = 0;
+  let totalDismissedModals = 0;
   let lastInsertedPaths = [];
   let lastNotice = null;
   let lastShiftPasteAt = 0;
   const activeTransactions = new Set();
+  const focusTimers = new Set();
   const pendingRequests = new Map();
   const requestResolvers = new Map();
   let requestCounter = 0;
+
+  // ---- Zero-flash suppression style for non-blocking Upload Limit modals ----
+
+  function createLimitModalSuppressionStyle() {
+    if (typeof document?.createElement !== 'function') return null;
+    const host = document.head || document.documentElement;
+    if (!host || typeof host.append !== 'function') return null;
+    try {
+      const existing = document.querySelector?.(`style[${STYLE_ATTR}="true"]`);
+      existing?.remove?.();
+      const styleEl = document.createElement('style');
+      styleEl.setAttribute(STYLE_ATTR, 'true');
+      styleEl.textContent = `
+        html[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="upload-limit-modal"],
+        html[${SUPPRESS_MODAL_ATTR}="1"] :has(> [data-testid="upload-limit-modal"]),
+        html[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="modal-backdrop"]:has(~ * [data-testid="upload-limit-modal"]),
+        html[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="modal-backdrop"]:has(+ * [data-testid="upload-limit-modal"]),
+        body[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="upload-limit-modal"],
+        body[${SUPPRESS_MODAL_ATTR}="1"] :has(> [data-testid="upload-limit-modal"]),
+        body[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="modal-backdrop"]:has(~ * [data-testid="upload-limit-modal"]),
+        body[${SUPPRESS_MODAL_ATTR}="1"] [data-testid="modal-backdrop"]:has(+ * [data-testid="upload-limit-modal"]) {
+          opacity: 0 !important;
+          visibility: hidden !important;
+          pointer-events: none !important;
+          animation: none !important;
+          transition: none !important;
+        }
+      `;
+      host.append(styleEl);
+      return styleEl;
+    } catch {
+      return null;
+    }
+  }
+
+  const limitModalStyleEl = createLimitModalSuppressionStyle();
+
+  function getSuppressAttrTarget() {
+    return document.documentElement || document.body || null;
+  }
+
+  function syncLimitModalSuppression() {
+    const target = getSuppressAttrTarget();
+    if (!target) return;
+    const shouldSuppress = !removed && Array.from(activeTransactions).some(t => !t.finished && t.suppressLimitModal);
+    try {
+      if (shouldSuppress) {
+        target.setAttribute(SUPPRESS_MODAL_ATTR, '1');
+      } else {
+        target.removeAttribute(SUPPRESS_MODAL_ATTR);
+      }
+    } catch {}
+  }
 
   // ---- Floating corner toast (Shadow DOM isolated) ----
 
@@ -370,11 +427,86 @@
   }
 
   function isBlockingAttachmentErrorMessage(msg = '') {
-    return /total media size exceeds|videos must be at least 1 second long/i.test(String(msg));
+    return /total media size exceeds|videos must be at least 1 second long|combined attachments can't exceed/i.test(String(msg));
   }
 
   function hasBlockingAttachmentError(errors = []) {
     return errors.some(msg => isBlockingAttachmentErrorMessage(msg));
+  }
+
+  function parseInvalidMediaCardText(input) {
+    const parts = Array.isArray(input)
+      ? input.map(s => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      : [];
+    if (parts.length > 0) {
+      if (/^Invalid Media$/i.test(parts[0])) {
+        const rest = parts.slice(1).join(' ').trim();
+        return { isInvalidMedia: true, message: rest || 'Invalid Media' };
+      }
+      input = parts.join(' ');
+    }
+
+    const normalized = String(input || '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return { isInvalidMedia: false, message: '' };
+    if (/^Invalid Media(?:\s+|$)/i.test(normalized)) {
+      const body = normalized.replace(/^Invalid Media\s*/i, '').trim();
+      return { isInvalidMedia: true, message: body || 'Invalid Media' };
+    }
+    if (/^Invalid Media(?=[A-Z0-9"'\u4e00-\u9fff])/i.test(normalized)) {
+      const body = normalized.slice('Invalid Media'.length).trim();
+      return { isInvalidMedia: true, message: body || 'Invalid Media' };
+    }
+    return { isInvalidMedia: false, message: '' };
+  }
+
+  function isKnownUploadLimitModalText(text = '') {
+    const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return false;
+    return /upload exceeds size limit|too many files to upload|folder is nested too deeply|direct upload limits:|use google drive for large uploads|this file exceeds the \d+(?:\.\d+)?\s*mb upload limit|combined attachments can't exceed/i.test(normalized);
+  }
+
+  function isBlockingUploadLimitViolation(violationKind = '', modalText = '') {
+    const kind = String(violationKind || '').trim().toLowerCase();
+    if (kind === 'total_size') return true;
+    if (
+      kind === 'file_size'
+      || kind === 'attachment_count'
+      || kind === 'folder_file_count'
+      || kind === 'folder_size'
+      || kind === 'folder_depth'
+    ) {
+      return false;
+    }
+    return /combined attachments can't exceed|total media size exceeds/i.test(String(modalText || ''));
+  }
+
+  function extractUploadLimitModalReason(violationKind = '', modalText = '', maxBytes = 0) {
+    const kind = String(violationKind || '').trim().toLowerCase();
+    const normalized = String(modalText || '').replace(/\s+/g, ' ').trim();
+    if (kind === 'total_size' || /combined attachments can't exceed/i.test(normalized)) {
+      return 'Total media size exceeds 20MB limit';
+    }
+    if (kind === 'attachment_count') return 'Maximum number of attachments reached';
+    if (kind === 'folder_depth') return 'Folder is nested too deeply';
+    if (kind === 'folder_file_count') return 'Folder exceeds file count limit';
+    if (kind === 'folder_size') return 'Folder exceeds size limit';
+    if (kind === 'file_size') {
+      const mb = Number(maxBytes) > 0 ? Math.round((Number(maxBytes) / (1024 * 1024)) * 10) / 10 : 0;
+      if (mb > 0) return `This file exceeds the ${mb} MB upload limit.`;
+      return 'File size exceeds 20MB limit';
+    }
+    const mSize = normalized.match(/this file exceeds the \d+(?:\.\d+)?\s*mb upload limit\.?/i);
+    if (mSize) return mSize[0];
+    if (/too many files to upload|attach up to \d+ files/i.test(normalized)) {
+      return 'Maximum number of attachments reached';
+    }
+    if (/folder is nested too deeply/i.test(normalized)) {
+      return 'Folder is nested too deeply';
+    }
+    if (/upload exceeds size limit/i.test(normalized)) {
+      return 'File size exceeds 20MB limit';
+    }
+    return '';
   }
 
   function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachments = 5, afterErrors = [], source = 'drop' } = {}) {
@@ -382,9 +514,9 @@
     const errorJoined = afterErrors.join('\n');
     if (item.isDirectory) {
       if (source === 'paste') return true;
-      return /folders cannot be attached|could not attach folder/i.test(errorJoined);
+      return /folders cannot be attached|could not attach folder|folder is nested too deeply|folder exceeds (?:file count|size) limit/i.test(errorJoined);
     }
-    if (beforeMediaCount >= maxAttachments && /maximum number of attachments/i.test(errorJoined)) {
+    if (beforeMediaCount >= maxAttachments && /maximum number of attachments|too many files to upload/i.test(errorJoined)) {
       return true;
     }
 
@@ -405,9 +537,9 @@
   function matchesExpectedRejectionError(item, errorMsg = '') {
     if (!item || !errorMsg || isBlockingAttachmentErrorMessage(errorMsg)) return false;
     const msg = String(errorMsg);
-    if (/maximum number of attachments/i.test(msg)) return true;
+    if (/maximum number of attachments|too many files to upload/i.test(msg)) return true;
     if (item.isDirectory) {
-      return /folders cannot be attached|could not attach folder/i.test(msg);
+      return /folders cannot be attached|could not attach folder|folder is nested too deeply|folder exceeds (?:file count|size) limit/i.test(msg);
     }
 
     const size = Number(item.size) || 0;
@@ -419,6 +551,20 @@
     if (/zip file size exceeds/i.test(msg)) return (ZIP_MIMES.has(mime) || ext === 'zip') && size > SIZE_LIMITS.ZIP_BYTES;
     if (/text file size exceeds/i.test(msg)) return (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) && size > SIZE_LIMITS.TEXT_BYTES;
     if (/audio file size exceeds/i.test(msg)) return (AUDIO_MIMES.has(mime) || mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) && size > SIZE_LIMITS.AUDIO_BYTES;
+    if (/this file exceeds the 10\s*mb upload limit/i.test(msg)) {
+      return ((mime === 'application/pdf' || ext === 'pdf') && size > SIZE_LIMITS.PDF_BYTES)
+        || ((DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)) && size > SIZE_LIMITS.DOCUMENT_BYTES);
+    }
+    if (/this file exceeds the 1\s*mb upload limit/i.test(msg)) {
+      return (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) && size > SIZE_LIMITS.TEXT_BYTES;
+    }
+    if (/this file exceeds the 20\s*mb upload limit/i.test(msg)) {
+      const isUnder20Limit = (mime === 'application/pdf' || ext === 'pdf')
+        || DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)
+        || TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)
+        || INLINE_IMAGE_MIMES.has(mime);
+      return !isUnder20Limit && size > SIZE_LIMITS.GENERAL_BYTES;
+    }
     if (/file size exceeds 20mb/i.test(msg)) {
       const isSpecific = (mime === 'application/pdf' || ext === 'pdf')
         || DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)
@@ -433,14 +579,19 @@
 
   function translateInvalidMediaReason(rawMessage = '') {
     const msg = String(rawMessage || '').trim();
-    if (!msg) return '';
+    if (!msg || /^invalid media$/i.test(msg)) return '';
     if (/pdf file size exceeds/i.test(msg)) return 'PDF 超出原生 10MB 限制';
     if (/document file size exceeds/i.test(msg)) return '文档超出原生 10MB 限制';
     if (/text file size exceeds/i.test(msg)) return '文本超出原生 1MB 限制';
     if (/audio file size exceeds/i.test(msg)) return '音频超出原生 20MB 限制';
     if (/zip file size exceeds/i.test(msg)) return '压缩包超出原生 20MB 限制';
     if (/file size exceeds 20mb/i.test(msg)) return '超出原生 20MB 附件限制';
-    if (/maximum number of attachments/i.test(msg)) return '已达原生附件数量上限';
+    const uploadLimitMatch = msg.match(/this file exceeds the (\d+(?:\.\d+)?)\s*mb upload limit/i);
+    if (uploadLimitMatch) return `超出原生 ${uploadLimitMatch[1]}MB 附件限制`;
+    if (/maximum number of attachments|too many files to upload/i.test(msg)) return '已达原生附件数量上限';
+    if (/folder is nested too deeply/i.test(msg)) return '文件夹嵌套层级超出原生限制';
+    if (/folder exceeds file count limit/i.test(msg)) return '文件夹文件数超出原生限制';
+    if (/folder exceeds size limit/i.test(msg)) return '文件夹体积超出原生限制';
     if (/folders cannot be attached|could not attach folder/i.test(msg)) return '原生不支持直接附加文件夹';
     if (/failed to attach file/i.test(msg)) return '原生无法直接附加该文件';
     if (/failed to process image/i.test(msg)) return '原生处理图片失败';
@@ -839,10 +990,22 @@
     return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
   }
 
+  function isSuppressedUploadLimitDialog(dialog) {
+    if (!dialog) return false;
+    const isLimitModal = dialog.getAttribute?.('data-testid') === 'upload-limit-modal'
+      || Boolean(dialog.querySelector?.('[data-testid="upload-limit-modal"]'));
+    if (!isLimitModal) return false;
+    const target = getSuppressAttrTarget();
+    return target?.getAttribute?.(SUPPRESS_MODAL_ATTR) === '1'
+      || dialog.style?.display === 'none'
+      || dialog.hasAttribute?.('data-closed');
+  }
+
   function isCardCoveredByDialog(card, x, y) {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
     for (const dialog of dialogs) {
       if (dialog.contains(card)) continue;
+      if (isSuppressedUploadLimitDialog(dialog)) continue;
       if (!isElementVisible(dialog)) continue;
       if (Number.isFinite(x) && Number.isFinite(y)) {
         if (isPointInsideRect(x, y, dialog.getBoundingClientRect())) return true;
@@ -1068,7 +1231,40 @@
     return { mediaNames: names, mediaCount: chips.length };
   }
 
-  // ---- Invalid Media alert discovery & auto-dismiss (Option A) ----
+  // ---- Invalid Media alert & Upload Limit modal discovery / auto-dismiss ----
+
+  function collectVisibleTextSegments(node, out = []) {
+    if (!node) return out;
+    if (node.nodeType === 3) {
+      const txt = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (txt) out.push(txt);
+      return out;
+    }
+    const tag = String(node.tagName || '').toUpperCase();
+    if (tag === 'BUTTON' || tag === 'SVG' || tag === 'STYLE' || tag === 'SCRIPT') return out;
+    if (node.getAttribute?.('aria-hidden') === 'true') return out;
+    if (node.classList?.contains?.('google-symbols') || node.classList?.has?.('google-symbols')) return out;
+
+    const childNodes = node.childNodes;
+    if (childNodes && childNodes.length > 0) {
+      for (const child of Array.from(childNodes)) {
+        collectVisibleTextSegments(child, out);
+      }
+      return out;
+    }
+
+    const children = node.children;
+    if (children && children.length > 0) {
+      for (const child of Array.from(children)) {
+        collectVisibleTextSegments(child, out);
+      }
+      return out;
+    }
+
+    const leaf = String(node.textContent || '').replace(/\s+/g, ' ').trim();
+    if (leaf) out.push(leaf);
+    return out;
+  }
 
   function findInvalidMediaAlertEntries(ctx) {
     const entries = [];
@@ -1076,9 +1272,10 @@
 
     const registerCard = (cardEl) => {
       if (!cardEl || !cardEl.isConnected || seenEls.has(cardEl)) return;
-      const normalized = String(cardEl.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!/^Invalid Media\b/i.test(normalized)) return;
-      const message = normalized.replace(/^Invalid Media\s*/i, '').trim() || 'Invalid Media';
+      const segments = collectVisibleTextSegments(cardEl);
+      const parsed = parseInvalidMediaCardText(segments.length > 0 ? segments : cardEl.textContent);
+      if (!parsed.isInvalidMedia) return;
+      const message = parsed.message || 'Invalid Media';
       const dismissBtn = cardEl.querySelector?.('button[aria-label="Dismiss"]') || null;
       seenEls.add(cardEl);
       entries.push({
@@ -1104,14 +1301,92 @@
       let bestCard = null;
       for (let depth = 0; el && el !== root && depth < 8; depth++, el = el.parentElement) {
         if (el.querySelector('[data-testid="agent-input-box"], .surface-composer-card')) break;
-        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-        if (/^Invalid Media\b/i.test(text)) {
+        const segments = collectVisibleTextSegments(el);
+        const parsed = parseInvalidMediaCardText(segments.length > 0 ? segments : el.textContent);
+        if (parsed.isInvalidMedia) {
           bestCard = el;
-          const body = text.replace(/^Invalid Media\s*/i, '').trim();
-          if (body.length > 0) break;
+          if (parsed.message && !/^Invalid Media$/i.test(parsed.message)) break;
         }
       }
       if (bestCard) registerCard(bestCard);
+    }
+    return entries;
+  }
+
+  function readUploadLimitViolationFromFiber(modalEl) {
+    let fiber = currentFiber(modalEl);
+    for (let i = 0; fiber && i < 24; i++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (props && typeof props === 'object' && props.violation && typeof props.violation === 'object' && typeof props.violation.kind === 'string') {
+        return {
+          violation: props.violation,
+          onClose: typeof props.onClose === 'function' ? props.onClose : null,
+        };
+      }
+    }
+    return { violation: null, onClose: null };
+  }
+
+  function findModalBackdropFor(modalEl) {
+    if (!modalEl || !modalEl.isConnected) return null;
+    let cur = modalEl.parentElement;
+    for (let depth = 0; cur && cur !== document.body && depth < 4; depth++, cur = cur.parentElement) {
+      const parent = cur.parentElement;
+      if (!parent) break;
+      const backdrop = Array.from(parent.children || []).find(
+        child => child !== cur && child.getAttribute?.('data-testid') === 'modal-backdrop',
+      );
+      if (backdrop) return { wrapperEl: cur, backdropEl: backdrop };
+    }
+    return { wrapperEl: modalEl.parentElement || null, backdropEl: null };
+  }
+
+  function findUploadLimitModalEntries() {
+    const entries = [];
+    const seen = new Set();
+
+    const registerModal = (modalEl) => {
+      if (!modalEl || !modalEl.isConnected || seen.has(modalEl)) return;
+      if (modalEl.hasAttribute?.('data-closed')) return;
+      const { violation, onClose } = readUploadLimitViolationFromFiber(modalEl);
+      const text = collectVisibleTextSegments(modalEl).join(' ').trim()
+        || String(modalEl.textContent || '').replace(/\s+/g, ' ').trim();
+      const hasKnownTestId = modalEl.getAttribute?.('data-testid') === 'upload-limit-modal'
+        || Boolean(modalEl.querySelector?.('[data-testid="upload-limit-modal-dismiss"], [data-testid="upload-limit-modal-drive-cta"]'));
+      if (!hasKnownTestId && !violation && !isKnownUploadLimitModalText(text)) return;
+
+      const dismissBtn = modalEl.querySelector?.('[data-testid="upload-limit-modal-dismiss"]')
+        || modalEl.querySelector?.('button[aria-label="Close"]')
+        || modalEl.querySelector?.('button[aria-label="Dismiss"]')
+        || null;
+
+      const kind = violation?.kind || '';
+      const maxBytes = Number(violation?.maxBytes) || 0;
+      const isBlocking = isBlockingUploadLimitViolation(kind, text);
+      const reason = extractUploadLimitModalReason(kind, text, maxBytes);
+      const { wrapperEl, backdropEl } = findModalBackdropFor(modalEl);
+
+      seen.add(modalEl);
+      entries.push({
+        modalEl,
+        wrapperEl,
+        backdropEl,
+        dismissBtn,
+        onClose,
+        kind,
+        text,
+        reason,
+        isBlocking,
+      });
+    };
+
+    for (const el of document.querySelectorAll('[data-testid="upload-limit-modal"]')) {
+      registerModal(el);
+    }
+    for (const el of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+      if (seen.has(el)) continue;
+      if (el.querySelector?.('[data-testid="upload-limit-modal"]')) continue;
+      registerModal(el);
     }
     return entries;
   }
@@ -1123,6 +1398,12 @@
       if (!seen.has(entry.message)) {
         seen.add(entry.message);
         errors.push(entry.message);
+      }
+    }
+    for (const modal of findUploadLimitModalEntries()) {
+      if (modal.reason && !seen.has(modal.reason)) {
+        seen.add(modal.reason);
+        errors.push(modal.reason);
       }
     }
     return errors;
@@ -1146,12 +1427,80 @@
     tx.suppressedAlerts.clear();
   }
 
+  function suppressModalElement(tx, el) {
+    if (!tx || !el || !el.style || tx.suppressedModals.has(el)) return;
+    tx.suppressedModals.set(el, el.style.display ?? '');
+    el.style.display = 'none';
+  }
+
+  function suppressModalTemporarily(tx, entry) {
+    if (!tx || !entry || entry.isBlocking) return;
+    suppressModalElement(tx, entry.modalEl);
+    if (entry.backdropEl) suppressModalElement(tx, entry.backdropEl);
+  }
+
+  function restoreSuppressedModals(tx) {
+    if (!tx?.suppressedModals?.size) return;
+    for (const [el, prevDisplay] of tx.suppressedModals.entries()) {
+      try {
+        if (el && el.isConnected && el.style) {
+          el.style.display = prevDisplay;
+        }
+      } catch {}
+    }
+    tx.suppressedModals.clear();
+  }
+
+  function restoreComposerFocusSoftly(ctx, dismissedModalEl = null) {
+    const editable = ctx?.editable;
+    if (!editable || !editable.isConnected || typeof editable.focus !== 'function') return;
+    const refocus = () => {
+      if (removed || !editable.isConnected) return;
+      const active = document.activeElement;
+      const isFocusedElsewhereInput = active
+        && active !== document.body
+        && active !== document.documentElement
+        && active !== editable
+        && !editable.contains?.(active)
+        && !(dismissedModalEl && dismissedModalEl.contains?.(active))
+        && Boolean(active.closest?.('input, textarea, [contenteditable="true"]'));
+      if (isFocusedElsewhereInput) return;
+      try {
+        editable.focus({ preventScroll: true });
+      } catch {}
+    };
+    refocus();
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(refocus);
+    }
+    const id = setTimeout(() => {
+      focusTimers.delete(id);
+      refocus();
+    }, 35);
+    focusTimers.add(id);
+  }
+
+  function clickControl(btn) {
+    if (!btn) return false;
+    try {
+      if (typeof btn.click === 'function') {
+        btn.click();
+      } else {
+        btn.dispatchEvent?.(new Event('click', { bubbles: true, cancelable: true }));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function dismissNonBlockingInvalidMediaAlerts(ctx, tx = null) {
     const entries = findInvalidMediaAlertEntries(ctx);
     const dismissedMessages = [];
 
     for (const entry of entries) {
       if (entry.isBlocking) continue;
+      if (tx?.dismissedAlertEls?.has(entry.cardEl)) continue;
       if (!entry.dismissBtn || !entry.dismissBtn.isConnected) continue;
 
       if (tx?.suppressedAlerts?.has(entry.cardEl)) {
@@ -1162,18 +1511,43 @@
         } catch {}
       }
 
-      try {
-        if (typeof entry.dismissBtn.click === 'function') {
-          entry.dismissBtn.click();
-        } else {
-          entry.dismissBtn.dispatchEvent?.(new Event('click', { bubbles: true, cancelable: true }));
-        }
+      if (clickControl(entry.dismissBtn)) {
+        tx?.dismissedAlertEls?.add(entry.cardEl);
         dismissedMessages.push(entry.message);
         totalDismissedAlerts += 1;
-      } catch {}
+      }
     }
 
     return dismissedMessages;
+  }
+
+  function dismissNonBlockingUploadLimitModals(ctx, tx = null) {
+    const entries = findUploadLimitModalEntries();
+    const dismissedReasons = [];
+
+    for (const entry of entries) {
+      if (entry.isBlocking) continue;
+      if (tx?.dismissedModalEls?.has(entry.modalEl)) continue;
+
+      let closed = false;
+      if (entry.dismissBtn && entry.dismissBtn.isConnected) {
+        closed = clickControl(entry.dismissBtn);
+      } else if (typeof entry.onClose === 'function') {
+        try {
+          entry.onClose();
+          closed = true;
+        } catch {}
+      }
+
+      if (closed) {
+        tx?.dismissedModalEls?.add(entry.modalEl);
+        totalDismissedModals += 1;
+        if (entry.reason) dismissedReasons.push(entry.reason);
+        restoreComposerFocusSoftly(ctx, entry.modalEl);
+      }
+    }
+
+    return dismissedReasons;
   }
 
   function detectZipping(ctx, droppedItems) {
@@ -1598,6 +1972,10 @@
       insertedItems: [],
       dismissedErrors: [],
       suppressedAlerts: new Map(),
+      suppressedModals: new Map(),
+      dismissedAlertEls: new WeakSet(),
+      dismissedModalEls: new WeakSet(),
+      suppressLimitModal: true,
       pastedPlainText,
       shouldStripPastedPlainText: source === 'paste' && doesPlainTextMatchFilenames(pastedPlainText, initialItems),
       strippedPastedPlainText: false,
@@ -1610,18 +1988,30 @@
       zippingEndedAt: 0,
       timers: new Set(),
       observer: null,
+      bodyObserver: null,
       finished: false,
     };
+
+    function releaseLimitModalSuppression() {
+      if (!tx.suppressLimitModal) return;
+      tx.suppressLimitModal = false;
+      syncLimitModalSuppression();
+    }
 
     function cleanup() {
       if (tx.finished) return;
       tx.finished = true;
+      tx.suppressLimitModal = false;
       restoreSuppressedAlerts(tx);
+      restoreSuppressedModals(tx);
       for (const id of tx.timers) clearTimeout(id);
       tx.timers.clear();
       try { tx.observer?.disconnect(); } catch {}
       tx.observer = null;
+      try { tx.bodyObserver?.disconnect(); } catch {}
+      tx.bodyObserver = null;
       activeTransactions.delete(tx);
+      syncLimitModalSuppression();
     }
 
     function schedule(delayMs, isFinal = false) {
@@ -1663,8 +2053,20 @@
       }
     }
 
+    function checkBlockingUploadLimitModals() {
+      const modals = findUploadLimitModalEntries();
+      if (modals.some(m => m.isBlocking)) {
+        releaseLimitModalSuppression();
+        restoreSuppressedModals(tx);
+        restoreSuppressedAlerts(tx);
+        return true;
+      }
+      return false;
+    }
+
     function suppressMatchingAlertsWhilePending() {
       if (!tx.clipboardPending) return;
+      if (checkBlockingUploadLimitModals()) return;
       const beforeSet = new Set(tx.beforeSnap.errors || []);
       const entries = findInvalidMediaAlertEntries(tx.ctx);
       for (const entry of entries) {
@@ -1674,6 +2076,19 @@
           suppressAlertCardTemporarily(tx, entry.cardEl);
         }
       }
+      for (const modal of findUploadLimitModalEntries()) {
+        if (!modal.isBlocking) {
+          suppressModalTemporarily(tx, modal);
+        }
+      }
+    }
+
+    function dismissAllNonBlockingNativePrompts() {
+      const dismissedAlerts = dismissNonBlockingInvalidMediaAlerts(tx.ctx, tx);
+      const dismissedModals = dismissNonBlockingUploadLimitModals(tx.ctx, tx);
+      const combined = [...dismissedAlerts, ...dismissedModals];
+      recordDismissedErrors(combined);
+      return combined;
     }
 
     function evaluate(isFinal = false) {
@@ -1716,20 +2131,24 @@
         afterSnap,
         { source: tx.source },
       );
+      const hasBlockingModal = checkBlockingUploadLimitModals();
+      const blockingActive = blockingErrorActive || hasBlockingModal;
 
       for (const p of accepted) {
         if (!tx.insertedPaths.has(p)) tx.acceptedPaths.add(p);
       }
 
       const unresolvedSet = new Set(unresolved.map(i => i.absPath));
-      if (blockingErrorActive) {
+      if (blockingActive) {
+        releaseLimitModalSuppression();
         restoreSuppressedAlerts(tx);
+        restoreSuppressedModals(tx);
         for (const p of unresolvedSet) tx.acceptedPaths.delete(p);
       }
 
       tx.pendingItems = tx.allItems.filter(item =>
         !tx.insertedPaths.has(item.absPath)
-        && (!tx.acceptedPaths.has(item.absPath) || (blockingErrorActive && unresolvedSet.has(item.absPath))));
+        && (!tx.acceptedPaths.has(item.absPath) || (blockingActive && unresolvedSet.has(item.absPath))));
 
       // If all pasted files were natively accepted (rare multi-item or filename-paste edge case),
       // clean up stray Finder filename plain-text if native inserted it alongside the attachment.
@@ -1738,12 +2157,13 @@
       }
 
       if (tx.pendingItems.length === 0) {
-        if (tx.insertedPaths.size > 0 && !blockingErrorActive) {
-          const dismissed = dismissNonBlockingInvalidMediaAlerts(tx.ctx, tx);
+        if (tx.insertedPaths.size > 0 && !blockingActive) {
+          const dismissed = dismissAllNonBlockingNativePrompts();
           if (dismissed.length > 0) {
-            recordDismissedErrors(dismissed);
             refreshFallbackNotice(afterSnap.errors);
           }
+        } else if (tx.insertedPaths.size === 0 && !afterSnap.isZipping) {
+          releaseLimitModalSuppression();
         }
         const addedMedia = afterSnap.mediaCount > tx.beforeSnap.mediaCount;
         const hadAsyncMedia = tx.allItems.some(i => !i.isDirectory && isAsyncMediaCandidate(i));
@@ -1777,7 +2197,7 @@
         const readyImmediate = exactErrorMatch
           || (tx.source === 'paste' && likelyRejected && sinceResolved >= 0)
           || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected)
-          || (blockingErrorActive && unresolvedSet.has(item.absPath))
+          || (blockingActive && unresolvedSet.has(item.absPath))
           || (elapsed >= FAST_REJECT_MIN_MS && newError && !asyncCandidate)
           || (elapsed >= FAST_REJECT_MIN_MS && anyError && likelyRejected);
 
@@ -1806,12 +2226,13 @@
               tx.insertedPaths.add(item.absPath);
               tx.insertedItems.push(item);
             }
-            if (!blockingErrorActive) {
-              const dismissed = dismissNonBlockingInvalidMediaAlerts(tx.ctx, tx);
-              recordDismissedErrors(dismissed);
+            if (!blockingActive) {
+              dismissAllNonBlockingNativePrompts();
               refreshFallbackNotice(afterSnap.errors);
             } else {
+              releaseLimitModalSuppression();
               restoreSuppressedAlerts(tx);
+              restoreSuppressedModals(tx);
             }
           }
         }
@@ -1830,39 +2251,76 @@
       }
     }
 
-    const observeRoot = tx.ctx.inputBox || tx.ctx.card;
-    if (observeRoot && typeof MutationObserver === 'function') {
-      let debounceId = 0;
-      tx.observer = new MutationObserver(() => {
-        if (tx.finished || removed) return;
-        if (tx.clipboardPending) {
-          suppressMatchingAlertsWhilePending();
-          return;
-        }
-        const entries = findInvalidMediaAlertEntries(tx.ctx);
-        const hasInstantMatch = entries.some(entry =>
-          !entry.isBlocking
-          && (tx.insertedPaths.size > 0 || tx.pendingItems.some(item => matchesExpectedRejectionError(item, entry.message))));
-        if (hasInstantMatch) {
+    let debounceId = 0;
+    function scheduleDebouncedEvaluate(delayMs = 60) {
+      clearTimeout(debounceId);
+      debounceId = setTimeout(() => {
+        tx.timers.delete(debounceId);
+        debounceId = 0;
+        evaluate(false);
+      }, delayMs);
+      tx.timers.add(debounceId);
+    }
+
+    function handleDomMutation(fromBody = false) {
+      if (tx.finished || removed) return;
+      if (checkBlockingUploadLimitModals()) {
+        if (!tx.clipboardPending) {
           clearTimeout(debounceId);
           debounceId = 0;
           evaluate(false);
-          return;
         }
+        return;
+      }
+      if (tx.clipboardPending) {
+        suppressMatchingAlertsWhilePending();
+        return;
+      }
+
+      const alertEntries = findInvalidMediaAlertEntries(tx.ctx);
+      const modalEntries = findUploadLimitModalEntries();
+      const hasInstantAlert = alertEntries.some(entry =>
+        !entry.isBlocking
+        && (tx.insertedPaths.size > 0 || tx.pendingItems.some(item => matchesExpectedRejectionError(item, entry.message))));
+      const hasInstantModal = modalEntries.some(modal =>
+        !modal.isBlocking
+        && (tx.insertedPaths.size > 0
+          || (modal.reason && tx.pendingItems.some(item => matchesExpectedRejectionError(item, modal.reason)))
+          || tx.pendingItems.some(item => predictLikelyRejected(item, {
+            beforeMediaCount: tx.beforeSnap.mediaCount,
+            afterErrors: modal.reason ? [modal.reason] : [],
+            source: tx.source,
+          }))));
+
+      if (hasInstantAlert || hasInstantModal) {
         clearTimeout(debounceId);
-        debounceId = setTimeout(() => {
-          tx.timers.delete(debounceId);
-          debounceId = 0;
-          evaluate(false);
-        }, 60);
-        tx.timers.add(debounceId);
-      });
+        debounceId = 0;
+        evaluate(false);
+        return;
+      }
+
+      if (!fromBody) {
+        scheduleDebouncedEvaluate(60);
+      }
+    }
+
+    const observeRoot = tx.ctx.inputBox || tx.ctx.card;
+    if (observeRoot && typeof MutationObserver === 'function') {
+      tx.observer = new MutationObserver(() => handleDomMutation(false));
       try {
         tx.observer.observe(observeRoot, { childList: true, subtree: true, characterData: true });
       } catch {}
     }
 
+    if (document.body && typeof MutationObserver === 'function') {
+      tx.bodyObserver = new MutationObserver(() => handleDomMutation(true));
+      try {
+        tx.bodyObserver.observe(document.body, { childList: true, subtree: true });
+      } catch {}
+    }
+
     activeTransactions.add(tx);
+    syncLimitModalSuppression();
 
     if (expectClipboardLookup) {
       void requestClipboardFilesFromDaemon().then(daemonItems => {
@@ -1993,6 +2451,7 @@
         totalPastesObserved,
         totalInserted,
         totalDismissedAlerts,
+        totalDismissedModals,
         lastInsertedPaths: lastInsertedPaths.slice(),
         lastNotice: lastNotice ? { ...lastNotice } : null,
       };
@@ -2012,13 +2471,20 @@
     remove() {
       removed = true;
       for (const tx of Array.from(activeTransactions)) {
+        tx.suppressLimitModal = false;
         restoreSuppressedAlerts(tx);
+        restoreSuppressedModals(tx);
         for (const id of tx.timers) clearTimeout(id);
         tx.timers.clear();
         try { tx.observer?.disconnect(); } catch {}
+        try { tx.bodyObserver?.disconnect(); } catch {}
         tx.finished = true;
       }
       activeTransactions.clear();
+      for (const id of focusTimers) clearTimeout(id);
+      focusTimers.clear();
+      syncLimitModalSuppression();
+      limitModalStyleEl?.remove?.();
       for (const resolver of Array.from(requestResolvers.values())) {
         try { resolver({ ok: false, items: [] }); } catch {}
       }

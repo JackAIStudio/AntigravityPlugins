@@ -285,11 +285,88 @@ export function isAsyncMediaCandidate(item) {
 }
 
 export function isBlockingAttachmentErrorMessage(msg = '') {
-  return /total media size exceeds|videos must be at least 1 second long/i.test(String(msg));
+  return /total media size exceeds|videos must be at least 1 second long|combined attachments can't exceed/i.test(String(msg));
 }
 
 export function hasBlockingAttachmentError(errors = []) {
   return errors.some(msg => isBlockingAttachmentErrorMessage(msg));
+}
+
+export function parseInvalidMediaCardText(input) {
+  const parts = Array.isArray(input)
+    ? input.map(s => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+    : [];
+  if (parts.length > 0) {
+    if (/^Invalid Media$/i.test(parts[0])) {
+      const rest = parts.slice(1).join(' ').trim();
+      return { isInvalidMedia: true, message: rest || 'Invalid Media' };
+    }
+    input = parts.join(' ');
+  }
+
+  const normalized = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return { isInvalidMedia: false, message: '' };
+  if (/^Invalid Media(?:\s+|$)/i.test(normalized)) {
+    const body = normalized.replace(/^Invalid Media\s*/i, '').trim();
+    return { isInvalidMedia: true, message: body || 'Invalid Media' };
+  }
+  // Real browser DOM concatenates adjacent block elements without spaces
+  // (e.g. "Invalid MediaFile size exceeds 20MB limit").
+  if (/^Invalid Media(?=[A-Z0-9"'\u4e00-\u9fff])/i.test(normalized)) {
+    const body = normalized.slice('Invalid Media'.length).trim();
+    return { isInvalidMedia: true, message: body || 'Invalid Media' };
+  }
+  return { isInvalidMedia: false, message: '' };
+}
+
+export function isKnownUploadLimitModalText(text = '') {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return false;
+  return /upload exceeds size limit|too many files to upload|folder is nested too deeply|direct upload limits:|use google drive for large uploads|this file exceeds the \d+(?:\.\d+)?\s*mb upload limit|combined attachments can't exceed/i.test(normalized);
+}
+
+export function isBlockingUploadLimitViolation(violationKind = '', modalText = '') {
+  const kind = String(violationKind || '').trim().toLowerCase();
+  if (kind === 'total_size') return true;
+  if (
+    kind === 'file_size'
+    || kind === 'attachment_count'
+    || kind === 'folder_file_count'
+    || kind === 'folder_size'
+    || kind === 'folder_depth'
+  ) {
+    return false;
+  }
+  return /combined attachments can't exceed|total media size exceeds/i.test(String(modalText || ''));
+}
+
+export function extractUploadLimitModalReason(violationKind = '', modalText = '', maxBytes = 0) {
+  const kind = String(violationKind || '').trim().toLowerCase();
+  const normalized = String(modalText || '').replace(/\s+/g, ' ').trim();
+  if (kind === 'total_size' || /combined attachments can't exceed/i.test(normalized)) {
+    return 'Total media size exceeds 20MB limit';
+  }
+  if (kind === 'attachment_count') return 'Maximum number of attachments reached';
+  if (kind === 'folder_depth') return 'Folder is nested too deeply';
+  if (kind === 'folder_file_count') return 'Folder exceeds file count limit';
+  if (kind === 'folder_size') return 'Folder exceeds size limit';
+  if (kind === 'file_size') {
+    const mb = Number(maxBytes) > 0 ? Math.round((Number(maxBytes) / (1024 * 1024)) * 10) / 10 : 0;
+    if (mb > 0) return `This file exceeds the ${mb} MB upload limit.`;
+    return 'File size exceeds 20MB limit';
+  }
+  const mSize = normalized.match(/this file exceeds the \d+(?:\.\d+)?\s*mb upload limit\.?/i);
+  if (mSize) return mSize[0];
+  if (/too many files to upload|attach up to \d+ files/i.test(normalized)) {
+    return 'Maximum number of attachments reached';
+  }
+  if (/folder is nested too deeply/i.test(normalized)) {
+    return 'Folder is nested too deeply';
+  }
+  if (/upload exceeds size limit/i.test(normalized)) {
+    return 'File size exceeds 20MB limit';
+  }
+  return '';
 }
 
 export function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachments = 5, afterErrors = [], source = 'drop' } = {}) {
@@ -297,9 +374,9 @@ export function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachmen
   const errorJoined = afterErrors.join('\n');
   if (item.isDirectory) {
     if (source === 'paste') return true;
-    return /folders cannot be attached|could not attach folder/i.test(errorJoined);
+    return /folders cannot be attached|could not attach folder|folder is nested too deeply|folder exceeds (?:file count|size) limit/i.test(errorJoined);
   }
-  if (beforeMediaCount >= maxAttachments && /maximum number of attachments/i.test(errorJoined)) {
+  if (beforeMediaCount >= maxAttachments && /maximum number of attachments|too many files to upload/i.test(errorJoined)) {
     return true;
   }
 
@@ -321,9 +398,9 @@ export function predictLikelyRejected(item, { beforeMediaCount = 0, maxAttachmen
 export function matchesExpectedRejectionError(item, errorMsg = '') {
   if (!item || !errorMsg || isBlockingAttachmentErrorMessage(errorMsg)) return false;
   const msg = String(errorMsg);
-  if (/maximum number of attachments/i.test(msg)) return true;
+  if (/maximum number of attachments|too many files to upload/i.test(msg)) return true;
   if (item.isDirectory) {
-    return /folders cannot be attached|could not attach folder/i.test(msg);
+    return /folders cannot be attached|could not attach folder|folder is nested too deeply|folder exceeds (?:file count|size) limit/i.test(msg);
   }
 
   const size = Number(item.size) || 0;
@@ -335,6 +412,20 @@ export function matchesExpectedRejectionError(item, errorMsg = '') {
   if (/zip file size exceeds/i.test(msg)) return (ZIP_MIMES.has(mime) || ext === 'zip') && size > SIZE_LIMITS.ZIP_BYTES;
   if (/text file size exceeds/i.test(msg)) return (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) && size > SIZE_LIMITS.TEXT_BYTES;
   if (/audio file size exceeds/i.test(msg)) return (AUDIO_MIMES.has(mime) || mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) && size > SIZE_LIMITS.AUDIO_BYTES;
+  if (/this file exceeds the 10\s*mb upload limit/i.test(msg)) {
+    return ((mime === 'application/pdf' || ext === 'pdf') && size > SIZE_LIMITS.PDF_BYTES)
+      || ((DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)) && size > SIZE_LIMITS.DOCUMENT_BYTES);
+  }
+  if (/this file exceeds the 1\s*mb upload limit/i.test(msg)) {
+    return (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) && size > SIZE_LIMITS.TEXT_BYTES;
+  }
+  if (/this file exceeds the 20\s*mb upload limit/i.test(msg)) {
+    const isUnder20Limit = (mime === 'application/pdf' || ext === 'pdf')
+      || DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)
+      || TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)
+      || INLINE_IMAGE_MIMES.has(mime);
+    return !isUnder20Limit && size > SIZE_LIMITS.GENERAL_BYTES;
+  }
   if (/file size exceeds 20mb/i.test(msg)) {
     const isSpecific = (mime === 'application/pdf' || ext === 'pdf')
       || DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)
@@ -349,14 +440,19 @@ export function matchesExpectedRejectionError(item, errorMsg = '') {
 
 export function translateInvalidMediaReason(rawMessage = '') {
   const msg = String(rawMessage || '').trim();
-  if (!msg) return '';
+  if (!msg || /^invalid media$/i.test(msg)) return '';
   if (/pdf file size exceeds/i.test(msg)) return 'PDF 超出原生 10MB 限制';
   if (/document file size exceeds/i.test(msg)) return '文档超出原生 10MB 限制';
   if (/text file size exceeds/i.test(msg)) return '文本超出原生 1MB 限制';
   if (/audio file size exceeds/i.test(msg)) return '音频超出原生 20MB 限制';
   if (/zip file size exceeds/i.test(msg)) return '压缩包超出原生 20MB 限制';
   if (/file size exceeds 20mb/i.test(msg)) return '超出原生 20MB 附件限制';
-  if (/maximum number of attachments/i.test(msg)) return '已达原生附件数量上限';
+  const uploadLimitMatch = msg.match(/this file exceeds the (\d+(?:\.\d+)?)\s*mb upload limit/i);
+  if (uploadLimitMatch) return `超出原生 ${uploadLimitMatch[1]}MB 附件限制`;
+  if (/maximum number of attachments|too many files to upload/i.test(msg)) return '已达原生附件数量上限';
+  if (/folder is nested too deeply/i.test(msg)) return '文件夹嵌套层级超出原生限制';
+  if (/folder exceeds file count limit/i.test(msg)) return '文件夹文件数超出原生限制';
+  if (/folder exceeds size limit/i.test(msg)) return '文件夹体积超出原生限制';
   if (/folders cannot be attached|could not attach folder/i.test(msg)) return '原生不支持直接附加文件夹';
   if (/failed to attach file/i.test(msg)) return '原生无法直接附加该文件';
   if (/failed to process image/i.test(msg)) return '原生处理图片失败';

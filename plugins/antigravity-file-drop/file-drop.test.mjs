@@ -9,17 +9,21 @@ import {
   buildFallbackNoticeSummary,
   diffAcceptedItems,
   doesPlainTextMatchFilenames,
+  extractUploadLimitModalReason,
   fileUriToPath,
   formatQuotedPath,
   guessMimeFromExtension,
   inspectLocalClipboardPath,
   isBlockingAttachmentErrorMessage,
+  isBlockingUploadLimitViolation,
+  isKnownUploadLimitModalText,
   isPotentialFinderFilenamePaste,
   isSupported,
   isValidUuid,
   matchesExpectedRejectionError,
   mergeLocalItems,
   parseClipboardPathsOutput,
+  parseInvalidMediaCardText,
   predictLikelyRejected,
   readClipboardLocalFiles,
   translateInvalidMediaReason,
@@ -265,6 +269,7 @@ function createHarness({
   multiPane = false,
   clipboardItemsProvider = null,
   clipboardDelayMs = 40,
+  compactTextContent = false,
 } = {}) {
   let now = 1000;
   let nextTimerId = 1;
@@ -372,13 +377,14 @@ function createHarness({
     }
     get textContent() {
       if (this.children.length === 0) return this._textContent;
-      return this.children.map(c => c.textContent).join(' ');
+      return this.children.map(c => c.textContent).join(compactTextContent ? '' : ' ');
     }
     set textContent(v) {
       this.children = [];
       this._textContent = String(v);
       notifyMutations(this);
     }
+    hasAttribute(k) { return this.attributes.has(k); }
     getBoundingClientRect() { return this._rect; }
     contains(node) {
       let cur = node;
@@ -571,17 +577,90 @@ function createHarness({
     };
   }
 
+  const docHtml = new FakeElement('html');
+  docHtml.isConnected = true;
+  const docHead = new FakeElement('head');
   const docBody = new FakeElement('body');
-  docBody.isConnected = true;
+  docHtml.append(docHead, docBody);
   const doc = {
+    documentElement: docHtml,
+    head: docHead,
     body: docBody,
     activeElement: null,
-    createElement(tag) { return new FakeElement(tag); },
-    querySelectorAll(sel) { return docBody.querySelectorAll(sel); },
-    querySelector(sel) { return docBody.querySelector(sel); },
+    createElement(tag) {
+      const el = new FakeElement(tag);
+      el.focus = () => { doc.activeElement = el; };
+      return el;
+    },
+    querySelectorAll(sel) { return docHtml.querySelectorAll(sel); },
+    querySelector(sel) { return docHtml.querySelector(sel); },
     dispatchEvent() {},
     createRange() { return { selectNodeContents() {}, collapse() {} }; },
   };
+
+  function showUploadLimitModal({
+    kind = 'file_size',
+    maxBytes = 20 * 1024 * 1024,
+    title = 'Upload exceeds size limit',
+    body = 'This file exceeds the 20 MB upload limit.',
+    includeCta = true,
+    attachFiber = true,
+  } = {}) {
+    const portal = doc.createElement('div');
+    const backdrop = doc.createElement('div');
+    backdrop.setAttribute('data-modal-shell', '');
+    backdrop.setAttribute('data-testid', 'modal-backdrop');
+
+    const wrapper = doc.createElement('div');
+    const popup = doc.createElement('div');
+    popup.setAttribute('role', 'dialog');
+    popup.setAttribute('data-modal-shell', '');
+    popup.setAttribute('data-testid', 'upload-limit-modal');
+
+    const heading = doc.createElement('h2');
+    heading.textContent = title;
+    const desc = doc.createElement('p');
+    desc.textContent = body;
+    const footer = doc.createElement('div');
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.setAttribute('data-testid', 'upload-limit-modal-dismiss');
+    dismissBtn.textContent = includeCta ? 'Not now' : 'Got it';
+    let dismissed = false;
+    const closeModal = () => {
+      dismissed = true;
+      portal.remove();
+    };
+    dismissBtn.addEventListener('click', closeModal);
+    footer.append(dismissBtn);
+
+    let ctaBtn = null;
+    if (includeCta) {
+      ctaBtn = doc.createElement('button');
+      ctaBtn.setAttribute('data-testid', 'upload-limit-modal-drive-cta');
+      ctaBtn.textContent = 'Set up Google Drive';
+      footer.append(ctaBtn);
+    }
+
+    if (attachFiber) {
+      popup.__reactFiber$test = {
+        return: {
+          memoizedProps: {
+            violation: kind ? { kind, maxBytes } : null,
+            onClose: closeModal,
+          },
+          return: null,
+        },
+      };
+    }
+
+    popup.append(heading, desc, footer);
+    wrapper.append(popup);
+    portal.append(backdrop, wrapper);
+    docBody.append(portal);
+    // Simulate Base UI modal autofocus stealing focus from the composer.
+    doc.activeElement = ctaBtn || dismissBtn;
+    return { portal, backdrop, wrapper, popup, dismissBtn, ctaBtn, isDismissed: () => dismissed };
+  }
 
   function createComposerPane(scopeName, initialLines = [], rect = { left: 0, top: 0, right: 600, bottom: 200, width: 600, height: 200 }) {
     const scope = new FakeElement('div');
@@ -595,7 +674,7 @@ function createHarness({
     card.classList.add('surface-composer-card');
     card._rect = rect;
 
-    const editable = new FakeElement('div');
+    const editable = doc.createElement('div');
     editable.setAttribute('contenteditable', 'true');
     const editor = createFakeLexicalEditor(initialLines);
     editable.__lexicalEditor = editor;
@@ -619,26 +698,40 @@ function createHarness({
       },
     };
 
-    function showAlert(titleText, message) {
-      const alertCard = new FakeElement('div');
-      const header = new FakeElement('div');
-      const title = new FakeElement('span');
+    function showAlert(titleText, message, { withIcons = false } = {}) {
+      const alertCard = doc.createElement('div');
+      const header = doc.createElement('div');
+      if (withIcons) {
+        const icon = doc.createElement('span');
+        icon.classList.add('google-symbols');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = 'error';
+        header.append(icon);
+      }
+      const title = doc.createElement('span');
       title.textContent = titleText;
-      const dismiss = new FakeElement('button');
+      const dismiss = doc.createElement('button');
       dismiss.setAttribute('aria-label', 'Dismiss');
+      if (withIcons) {
+        const closeIcon = doc.createElement('span');
+        closeIcon.classList.add('google-symbols');
+        closeIcon.setAttribute('aria-hidden', 'true');
+        closeIcon.textContent = 'close';
+        dismiss.append(closeIcon);
+      }
       dismiss.addEventListener('click', () => {
         alertCard.remove();
       });
       header.append(title, dismiss);
-      const body = new FakeElement('div');
+      const body = doc.createElement('div');
       body.textContent = message;
       alertCard.append(header, body);
       floating.append(alertCard);
       return alertCard;
     }
 
-    function showInvalidMedia(message) {
-      return showAlert('Invalid Media', message);
+    function showInvalidMedia(message, opts) {
+      return showAlert('Invalid Media', message, opts);
     }
 
     function addMedia(description) {
@@ -803,6 +896,7 @@ function createHarness({
     dispatchDragOver,
     advanceTimers,
     getNoticeHost,
+    showUploadLimitModal,
     clipboardLookupCalls: () => clipboardLookupCalls,
     pendingTimerCount: () => timers.size,
   };
@@ -1305,5 +1399,227 @@ test('skips SSH remote windows, cider conversation drops, routes multi-pane drop
   local.win.__antigravityFileDropV1.remove();
   assert.equal(local.win.__antigravityFileDropV1, undefined);
   assert.equal(local.getNoticeHost(), null);
+  assert.equal(local.doc.querySelector('style[data-ag-file-drop-style="true"]'), null);
+  assert.equal(local.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), null);
   assert.equal(local.pendingTimerCount(), 0);
+});
+
+test('2.42+ pure helpers: parses compact Invalid Media text and classifies upload-limit modal violations', () => {
+  // Real browser DOM concatenates adjacent blocks without spaces.
+  assert.deepEqual(
+    parseInvalidMediaCardText('Invalid MediaFile size exceeds 20MB limit'),
+    { isInvalidMedia: true, message: 'File size exceeds 20MB limit' },
+  );
+  assert.deepEqual(
+    parseInvalidMediaCardText(['Invalid Media', 'Total media size exceeds 20MB limit']),
+    { isInvalidMedia: true, message: 'Total media size exceeds 20MB limit' },
+  );
+  assert.deepEqual(
+    parseInvalidMediaCardText('Error fetching MCP promptNetwork timeout'),
+    { isInvalidMedia: false, message: '' },
+  );
+
+  assert.equal(isBlockingUploadLimitViolation('total_size', ''), true);
+  assert.equal(isBlockingUploadLimitViolation('file_size', ''), false);
+  assert.equal(isBlockingUploadLimitViolation('attachment_count', ''), false);
+  assert.equal(isBlockingUploadLimitViolation('folder_file_count', ''), false);
+  assert.equal(isBlockingUploadLimitViolation('', "Combined attachments can't exceed 20 MB per message."), true);
+  assert.equal(isBlockingUploadLimitViolation('', 'This file exceeds the 20 MB upload limit.'), false);
+
+  assert.equal(isKnownUploadLimitModalText('Upload exceeds size limit This file exceeds the 20 MB upload limit.'), true);
+  assert.equal(isKnownUploadLimitModalText('Settings General'), false);
+
+  assert.equal(extractUploadLimitModalReason('file_size', '', 20 * 1024 * 1024), 'This file exceeds the 20 MB upload limit.');
+  assert.equal(extractUploadLimitModalReason('total_size', ''), 'Total media size exceeds 20MB limit');
+  assert.equal(extractUploadLimitModalReason('folder_depth', ''), 'Folder is nested too deeply');
+
+  assert.equal(translateInvalidMediaReason('This file exceeds the 20 MB upload limit.'), '超出原生 20MB 附件限制');
+  assert.equal(translateInvalidMediaReason('Invalid Media'), '');
+});
+
+test('2.42+ drop oversized video: parses compact DOM with icon glyphs, auto-dismisses upload-limit-modal, and restores focus', () => {
+  const h = createHarness({ compactTextContent: true });
+  const MB = 1024 * 1024;
+  const video = h.makeFile({
+    absPath: '/Users/demo/Videos/VID_20261220_191132_1.mp4',
+    name: 'VID_20261220_191132_1.mp4',
+    size: 88 * MB,
+    type: 'video/mp4',
+  });
+
+  let modal = null;
+  h.dispatchDrop(h.pane1.card, [video], {
+    nativeHandler() {
+      h.pane1.showInvalidMedia('File size exceeds 20MB limit', { withIcons: true });
+      modal = h.showUploadLimitModal({
+        kind: 'file_size',
+        maxBytes: 20 * MB,
+        title: 'Upload exceeds size limit',
+        body: 'This file exceeds the 20 MB upload limit.',
+      });
+    },
+  });
+
+  assert.equal(modal.isDismissed(), true);
+  assert.equal(h.doc.querySelector('[data-testid="upload-limit-modal"]'), null);
+  assert.equal(h.pane1.floating.children.length, 0);
+  // Even if modal autofocus runs after portal mount, focus guard restores focus to composer.
+  h.advanceTimers(50);
+  assert.equal(h.doc.activeElement, h.pane1.editable);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/demo/Videos/VID_20261220_191132_1.mp4"',
+    '',
+  ]);
+
+  const snap = h.win.__antigravityFileDropV1.inspect();
+  assert.equal(snap.totalInserted, 1);
+  assert.equal(snap.totalDismissedAlerts, 1);
+  assert.equal(snap.totalDismissedModals, 1);
+  assert.equal(snap.lastNotice.title, '已转为本地路径');
+  assert.equal(snap.lastNotice.detail, '超出原生 20MB 附件限制 · VID_20261220_191132_1.mp4');
+
+  // After tail window completes, suppression attribute is released cleanly.
+  h.advanceTimers(600);
+  assert.equal(h.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), null);
+});
+
+test('2.42+ Cmd+C / Cmd+V oversized video: suppresses upload-limit-modal during daemon lookup, then dismisses and restores focus', async () => {
+  const MB = 1024 * 1024;
+  const h = createHarness({
+    compactTextContent: true,
+    clipboardItemsProvider: () => [
+      { absPath: '/Users/demo/Videos/clip_big.mp4', name: 'clip_big.mp4', size: 72 * MB, type: 'video/mp4', isDirectory: false },
+    ],
+    clipboardDelayMs: 50,
+  });
+
+  const pastedVideo = h.makeFile({
+    absPath: '/Users/demo/Videos/clip_big.mp4',
+    name: 'clip_big.mp4',
+    size: 72 * MB,
+    type: 'video/mp4',
+  });
+  let alertEl = null;
+  let modal = null;
+
+  h.dispatchPaste(h.pane1.editable, {
+    entries: [pastedVideo],
+    nativeHandler() {
+      alertEl = h.pane1.showInvalidMedia('File size exceeds 20MB limit', { withIcons: true });
+      modal = h.showUploadLimitModal({
+        kind: 'file_size',
+        maxBytes: 20 * MB,
+      });
+    },
+  });
+
+  // Zero-flash suppression active while daemon resolves clipboard files.
+  assert.equal(h.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), '1');
+  assert.equal(alertEl.style.display, 'none');
+  assert.equal(modal.popup.style.display, 'none');
+  assert.equal(modal.backdrop.style.display, 'none');
+
+  h.advanceTimers(60);
+  await flushMicrotasks();
+
+  assert.equal(modal.isDismissed(), true);
+  assert.equal(h.pane1.floating.children.length, 0);
+  assert.equal(h.doc.activeElement, h.pane1.editable);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/demo/Videos/clip_big.mp4"',
+    '',
+  ]);
+  const snap = h.win.__antigravityFileDropV1.inspect();
+  assert.equal(snap.totalDismissedModals, 1);
+  assert.equal(snap.lastNotice.detail, '超出原生 20MB 附件限制 · clip_big.mp4');
+
+  h.advanceTimers(600);
+  assert.equal(h.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), null);
+});
+
+test('2.42+ blocking total_size modal and compact Invalid Media card MUST NOT be suppressed or auto-dismissed', () => {
+  const h = createHarness({ compactTextContent: true });
+  const MB = 1024 * 1024;
+  h.pane1.addMedia('existing.mp3');
+
+  const secondAudio = h.makeFile({
+    absPath: '/Users/demo/Audio/part2.mp3',
+    name: 'part2.mp3',
+    size: 12 * MB,
+    type: 'audio/mpeg',
+  });
+
+  let modal = null;
+  h.dispatchDrop(h.pane1.card, [secondAudio], {
+    nativeHandler() {
+      h.pane1.addMedia('part2.mp3');
+      h.pane1.showInvalidMedia('Total media size exceeds 20MB limit', { withIcons: true });
+      modal = h.showUploadLimitModal({
+        kind: 'total_size',
+        maxBytes: 20 * MB,
+        title: 'Upload exceeds size limit',
+        body: "Combined attachments can't exceed 20 MB per message.",
+      });
+    },
+  });
+
+  // Blocking modal immediately releases suppression and remains visible.
+  assert.equal(modal.isDismissed(), false);
+  assert.notEqual(modal.popup.style.display, 'none');
+  assert.equal(h.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), null);
+
+  h.advanceTimers(600);
+  assert.equal(modal.isDismissed(), false);
+  assert.equal(h.pane1.floating.children.length, 1);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalDismissedAlerts, 0);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalDismissedModals, 0);
+});
+
+test('2.42+ oversized folder zipping failure auto-dismisses folder_file_count upload-limit-modal and inserts folder path', () => {
+  const h = createHarness({ compactTextContent: true });
+  const bigDir = h.makeFile({
+    absPath: '/Users/demo/Projects/HugeAssets',
+    name: 'HugeAssets',
+    size: 0,
+    isDirectory: true,
+  });
+
+  let modal = null;
+  h.dispatchDrop(h.pane1.card, [bigDir], {
+    nativeHandler() {
+      const status = h.pane1.setZipping('HugeAssets');
+      h.win.setTimeout(() => {
+        status.remove();
+        h.pane1.showInvalidMedia('Could not attach folder "HugeAssets": too many files', { withIcons: true });
+        modal = h.showUploadLimitModal({
+          kind: 'folder_file_count',
+          title: 'Too many files to upload',
+          body: '"HugeAssets" exceeds the 1,000-file folder limit.',
+        });
+      }, 900);
+    },
+  });
+
+  h.advanceTimers(1100);
+  assert.equal(modal.isDismissed(), true);
+  assert.equal(h.pane1.floating.children.length, 0);
+  assert.deepEqual(h.pane1.editor.getLines(), [
+    '"/Users/demo/Projects/HugeAssets"',
+    '',
+  ]);
+  const snap = h.win.__antigravityFileDropV1.inspect();
+  assert.equal(snap.totalDismissedModals, 1);
+  assert.equal(snap.lastNotice.title, '已转为本地文件夹路径');
+});
+
+test('2.42+ manual button upload-limit-modal outside drop/paste transaction is never touched', () => {
+  const h = createHarness({ compactTextContent: true });
+  const modal = h.showUploadLimitModal({
+    kind: 'file_size',
+    maxBytes: 20 * 1024 * 1024,
+  });
+  h.advanceTimers(1000);
+  assert.equal(modal.isDismissed(), false);
+  assert.equal(h.doc.documentElement.getAttribute('data-ag-file-drop-suppress-limit-modal'), null);
+  assert.equal(h.win.__antigravityFileDropV1.inspect().totalDismissedModals, 0);
 });

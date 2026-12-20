@@ -175,6 +175,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity File Drop 1.1.0 started; local only');
+log('Antigravity File Drop 1.2.0 started; local only');
 const timer = setInterval(tick, 2000);
 await tick();
