@@ -72,7 +72,7 @@ AntigravityPlugins/
 
 | 插件 | 作用 | 平台 | 版本 |
 | --- | --- | --- | --- |
-| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文（含发送中预估）、缓存命中率、Agent 会话工作时长、生成均速（含跨会话参考与短样本过渡）、账户额度与后台任务状态 | macOS，已验证 Antigravity App 2.32.2、2.33.0、2.38.0 | 1.7.0 |
+| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文（基于模型实测输入并支持发送中预估）、缓存命中率、Agent 会话工作时长、生成均速（含跨会话参考与短样本过渡）、账户额度与后台任务状态 | macOS，已验证 Antigravity App 2.32.2、2.33.0、2.38.0 | 1.7.1 |
 | [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉（含运行中分叉历史回合），并返回原会话 | macOS，Antigravity App 2.32.0+ | 1.0.4 |
 | [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status`，同时在 New Conversation 页面补齐右侧边栏展开按钮 | macOS，Antigravity App 2.32.0+ | 1.0.0 |
 | [antigravity-convo-drop](plugins/antigravity-convo-drop/README.md) | 全方位增强 `@conversation` 会话引用：单/多会话打包拖拽入框、三点/右键菜单一键「新会话并引用」（自动继承项目）、`⌘`/`⇧` 多选暂存篮子底部栏与全局 `⌥⇧R` 多选搜索面板 | macOS，Antigravity App 2.32.0+（已验证 2.39.0） | 2.0.0 |

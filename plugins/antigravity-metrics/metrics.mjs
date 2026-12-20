@@ -296,11 +296,15 @@ export function summarize(
   const lastModelKey = normalizeModel(last.model);
   const modelChanged = selectedKey && lastModelKey && selectedKey !== lastModelKey;
   const limit = modelChanged ? selectedLimit : last.limit || selectedLimit;
-  const exactUsed = Math.max(last.estimated, last.input + last.cache);
+  const reported = valid.findLast(r => r.input + r.cache > 0);
+  const hasReportedInput = Boolean(reported);
+  const exactUsed = hasReportedInput ? reported.input + reported.cache : last.estimated;
   const applyTurnDelta = Boolean(working && pending >= MIN_TURN_ESTIMATE_DELTA);
   const used = applyTurnDelta ? exactUsed + pending : exactUsed;
-  const usedEstimated = applyTurnDelta;
-  const contextSource = applyTurnDelta ? 'turn-estimate' : 'exact';
+  const usedEstimated = !hasReportedInput || applyTurnDelta;
+  const contextSource = !hasReportedInput
+    ? 'platform-estimate'
+    : (applyTurnDelta ? 'turn-estimate' : 'exact');
 
   const activeModelKey = selectedKey || lastModelKey;
   const base = pickBaseline(baselines, activeModelKey);
@@ -336,10 +340,10 @@ export function summarize(
     baselineInitialContext: base.initialContext,
     limit,
     percent: limit > 0 ? used / limit * 100 : null,
-    actualInput: last.input + last.cache,
+    actualInput: hasReportedInput ? reported.input + reported.cache : last.input + last.cache,
     estimated: last.estimated,
-    input: last.input,
-    cache: last.cache,
+    input: hasReportedInput ? reported.input : last.input,
+    cache: hasReportedInput ? reported.cache : last.cache,
     latestOutput: recent?.output ?? null,
     latestThinking: recent?.thinking ?? null,
     latestResponse: recent?.response ?? null,
@@ -390,14 +394,21 @@ function readBaselineFile(file) {
     const speedByModel = new Map();
     let initialContext = null;
     let initialModelKey = '';
+    let fallbackInitialContext = null;
+    let fallbackInitialModelKey = '';
     for (const row of db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').iterate()) {
       let r;
       try { r = parseRecord(row); } catch { continue; }
-      const used = Math.max(r.estimated, r.input + r.cache);
+      const actual = r.input + r.cache;
       const key = normalizeModel(r.model);
-      if (hasUser && initialContext === null && used > 0 && key) {
-        initialContext = used;
-        initialModelKey = key;
+      if (hasUser && key) {
+        if (initialContext === null && actual > 0) {
+          initialContext = actual;
+          initialModelKey = key;
+        } else if (fallbackInitialContext === null && r.estimated > 0) {
+          fallbackInitialContext = r.estimated;
+          fallbackInitialModelKey = key;
+        }
       }
       if (key && hasGenerationTiming(r)) {
         const entry = speedByModel.get(key) || { output: 0, stream: 0, samples: 0 };
@@ -406,6 +417,10 @@ function readBaselineFile(file) {
         entry.samples += 1;
         speedByModel.set(key, entry);
       }
+    }
+    if (initialContext === null && fallbackInitialContext !== null) {
+      initialContext = fallbackInitialContext;
+      initialModelKey = fallbackInitialModelKey;
     }
     return { speedByModel, initialContext, initialModelKey };
   } finally {
@@ -530,8 +545,10 @@ export class Collector {
         const iterator = reset ? q.iterate() : q.iterate(cached.last);
         for (const row of iterator) records.push(parseRecord(row));
         const timing = readWorkTiming(db, user.last);
+        const hasReportedRecord = records.some(r => r.input + r.cache > 0);
         let coveredStepMax = -1;
         for (const r of records) {
+          if (hasReportedRecord && r.input + r.cache <= 0) continue;
           for (const s of r.steps) if (s > coveredStepMax) coveredStepMax = s;
         }
         // If records exist without step indices (legacy schema), avoid re-counting historical steps as pending.

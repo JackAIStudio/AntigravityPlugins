@@ -1,6 +1,6 @@
 (() => {
   const KEY = '__antigravityContextMeterV1';
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
   let host, shadow, bar, button, popover, taskButton, tasksPopover;
@@ -502,6 +502,9 @@
       if (data.contextSource === 'turn-estimate') {
         return `预估上下文：约 ${exact(data.used)} / ${exact(data.limit || null)} tokens（上次实测 ${exact(data.exactUsed)} + 本轮新增估算 ${exact(data.pendingTokens)}，本次请求完成后自动校准）`;
       }
+      if (data.contextSource === 'platform-estimate') {
+        return `预估上下文：约 ${exact(data.used)} / ${exact(data.limit || null)} tokens（尚未获取到模型实际输入统计，暂以平台本地估算兜底）`;
+      }
       if (data.used == null && data.limit > 0) {
         return `上下文预算：${exact(data.limit)} tokens（首次请求完成后显示实际占用）`;
       }
@@ -598,9 +601,11 @@
         : p.speedSource === 'baseline'
           ? row('同模型近期参考样本', `${exact(p.baselineSpeedSampleCount)} 次`)
           : row('有效样本数', '0 次');
-    const contextEstimateNote = p.usedEstimated
-      ? ` 当前包含未入账新增输入估算（上次实测 ${exact(p.exactUsed)} + 约 ${exact(p.pendingTokens)}），本次请求完成后自动校准。`
-      : '';
+    const contextEstimateNote = p.contextSource === 'platform-estimate'
+      ? ' 当前请求尚未返回模型输入统计，暂以平台本地估算兜底。'
+      : (p.usedEstimated
+        ? ` 当前包含未入账新增输入估算（上次实测 ${exact(p.exactUsed)} + 约 ${exact(p.pendingTokens)}），本次请求完成后自动校准。`
+        : '');
     const speedNote = p.speedSource === 'baseline'
       ? '当前模型档位在本会话尚无有效样本，暂以同模型近期跨会话均速作为参考，获得本会话样本后自动切换。'
       : p.speedSource === 'session-short'
@@ -634,7 +639,7 @@
           ${row('会话模型请求', `${p.requestCount} 次`)}
         </div>
         <p class="note">${esc(speedNote)}</p>
-        <p class="note">上下文使用平台最近请求的估算，包含系统与工具开销。${esc(contextEstimateNote)}${p.modelChanged ? ` 上下文用量与缓存来自 ${esc(p.model)} 的最近请求。` : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p>
+        <p class="note">上下文以模型最近请求实际回报的总输入（新增输入 + 缓存读取，含系统与工具开销）为准，未返回时以平台估算兜底。${esc(contextEstimateNote)}${p.modelChanged ? ` 上下文用量与缓存来自 ${esc(p.model)} 的最近请求。` : ''}${p.error ? ' 连接暂时中断，当前显示最后一次数据。' : ''}</p>
         <p class="note">本机只读 · ${new Date(p.updatedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false })} 更新</p>
       </div>`;
     popover.scrollTop = scrollTop;

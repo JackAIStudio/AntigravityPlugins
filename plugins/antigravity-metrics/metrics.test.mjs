@@ -9,10 +9,15 @@ import { Collector, cleanModelLabel, estimateTokensFromText, fields, normalizeMo
 const v = value => { let n = BigInt(value), a = []; do { let x = Number(n & 127n); n >>= 7n; a.push(n ? x | 128 : x); } while (n); return Buffer.from(a); };
 const field = (key, value) => typeof value === 'number' || typeof value === 'bigint' ? Buffer.concat([v(key * 8), v(value)]) : Buffer.concat([v(key * 8 + 2), v(value.length), value]);
 const message = pairs => Buffer.concat(pairs.map(([k, value]) => field(k, value)));
-const sample = ({ used = 56006, limit = 512000, output = 839, step = 25, timing = true } = {}) => message([
+const sample = ({ used = 56006, input = 2816, cache = 47667, limit = 512000, output = 839, step = 25, timing = true } = {}) => message([
   [2, v(step)],
   [1, message([
-    [4, message([[2,2816],[3,output],[5,47667],[9,465],[10,Math.max(0,output-465)]])],
+    [4, message([
+      ...(input > 0 ? [[2, input]] : []),
+      ...(output > 0 ? [[3, output]] : []),
+      ...(cache > 0 ? [[5, cache]] : []),
+      ...(output > 0 ? [[9, Math.min(465, output)], [10, Math.max(0, output - 465)]] : []),
+    ])],
     [9, message([[2,18446744073709551615n],[10,message([[1,used],[4,limit]])]])],
     ...(timing ? [
       [11, message([[1,7],[2,537639833]])],
@@ -27,13 +32,34 @@ test('native wire format retains large context, cache, model and negative checkp
   assert.equal(r.estimated,56006); assert.equal(r.limit,512000); assert.equal(r.checkpoint,-1);
   assert.deepEqual(r.steps,[25]); assert.equal(r.cache,47667); assert.equal(r.response,374);
 });
-test('context uses platform estimate and does not add cumulative requests', () => {
-  const r = parseRecord({idx:0,data:sample()}); const s = summarize([r,{...r,idx:1}],{lastUser:20});
-  assert.equal(s.used,56006); assert.equal(s.actualInput,50483); assert.equal(s.turnOutput,1678);
-  assert.equal(s.percent,56006/512000*100);
+test('context prefers model-reported input + cache over inflated platform byte estimates', () => {
+  const r = parseRecord({ idx: 0, data: sample({ used: 690961, input: 201433, cache: 19452 }) });
+  const s = summarize([r, { ...r, idx: 1 }], { lastUser: 20 });
+  assert.equal(s.used, 220885);
+  assert.equal(s.exactUsed, 220885);
+  assert.equal(s.actualInput, 220885);
+  assert.equal(s.estimated, 690961);
+  assert.equal(s.usedEstimated, false);
+  assert.equal(s.contextSource, 'exact');
+  assert.equal(s.turnOutput, 1678);
+  assert.equal(s.percent, 220885 / 512000 * 100);
 });
-test('reported cache-inclusive input is a floor when estimate is absent', () => {
-  const r = parseRecord({idx:0,data:sample({used:0})}); assert.equal(summarize([r]).used,50483);
+test('aborted trailing record without usage retains last reported input instead of jumping to inflated estimate', () => {
+  const completed = parseRecord({ idx: 0, data: sample({ used: 652682, input: 3857, cache: 220334, step: 150 }) });
+  const aborted = parseRecord({ idx: 1, data: sample({ used: 690961, input: 0, cache: 0, output: 0, step: 151, timing: false }) });
+  const s = summarize([completed, aborted], { lastUser: 145 });
+  assert.equal(s.used, 224191);
+  assert.equal(s.actualInput, 224191);
+  assert.equal(s.cache, 220334);
+  assert.equal(s.usedEstimated, false);
+  assert.equal(s.contextSource, 'exact');
+});
+test('platform estimate acts as fallback only when no model input tokens have been reported yet', () => {
+  const r = parseRecord({ idx: 0, data: sample({ used: 27063, input: 0, cache: 0, output: 0, timing: false }) });
+  const s = summarize([r]);
+  assert.equal(s.used, 27063);
+  assert.equal(s.usedEstimated, true);
+  assert.equal(s.contextSource, 'platform-estimate');
 });
 test('new user turn starts at zero output without borrowing the previous turn', () => {
   const r = parseRecord({idx:0,data:sample({step:10})}); const s=summarize([r],{lastUser:20});
@@ -265,7 +291,7 @@ test('collector estimates first-turn context and in-flight deltas from local bas
       CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);`;
     histDb.exec(schema);
     histDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, stepTiming({ created: 0 }), userPayload('hello'));
-    histDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 56000, limit: 512000, output: 1000, step: 1 }));
+    histDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 86000, input: 16000, cache: 40000, limit: 512000, output: 1000, step: 1 }));
 
     freshDb.exec(schema);
     freshDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, stepTiming({ created: 10 }), userPayload(promptText));
@@ -273,6 +299,7 @@ test('collector estimates first-turn context and in-flight deltas from local bas
     const collector = new Collector(dir);
 
     // Empty cid (new conversation page before send) provides modelMeta for zero-latency transition
+    // and ignores inflated platform estimate (86000) in favor of reported input+cache (56000)
     const beforeSend = collector.read('', 'Gemini 4 Carbon (High)', catalog, { working: false });
     assert.equal(beforeSend.hasData, false);
     assert.equal(beforeSend.hasEstimate, false);
@@ -291,8 +318,8 @@ test('collector estimates first-turn context and in-flight deltas from local bas
     assert.equal(firstTurn.speedSource, 'baseline');
     assert.equal(firstTurn.speedEstimated, true);
 
-    // Once first gen_metadata completes, switches cleanly to exact values
-    freshDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 58000, limit: 512000, output: 900, step: 1 }));
+    // Once first gen_metadata completes, switches cleanly to exact model-reported input+cache (58000, not inflated 92000)
+    freshDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, sample({ used: 92000, input: 18000, cache: 40000, limit: 512000, output: 900, step: 1 }));
     const afterFirst = collector.read(freshCid, 'Gemini 4 Carbon (High)', catalog, { working: false });
     assert.equal(afterFirst.hasData, true);
     assert.equal(afterFirst.contextSource, 'exact');
