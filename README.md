@@ -64,7 +64,8 @@ AntigravityPlugins/
     ├── antigravity-video-sound/   # 独立安装的右侧栏与内联视频默认声音配置插件（默认有声 / 记住上次 / 默认静音）
     ├── antigravity-audio-player/  # 独立安装的右侧栏音频预览自动播放、记住音量、单曲循环与同进度 A/B 对比插件
     ├── antigravity-media-preview/ # 独立安装的超 20MB 与原生不支持格式大媒体流式预览插件（视频 / MOV / 音频 / 大图 / PDF）
-    └── antigravity-cn-title/      # 独立安装的自动简体中文会话标题概括与随进度更新插件（Gemini API + macOS 钥匙串）
+    ├── antigravity-cn-title/      # 独立安装的自动简体中文会话标题概括与随进度更新插件（Gemini API + macOS 钥匙串）
+    └── antigravity-notification-dedup/ # 独立安装的多开窗口重复系统通知与提示音原子去重及聚焦会话防误弹插件
 ```
 
 ## 当前插件
@@ -84,6 +85,7 @@ AntigravityPlugins/
 | [antigravity-audio-player](plugins/antigravity-audio-player/README.md) | 为右侧栏音频预览（原生音频与 `antigravity-media-preview` 流式大音频）提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、全局互斥与收起/切会话防漏音自动暂停，支持顶栏快捷浮层与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.38.0） | 1.0.0 |
 | [antigravity-media-preview](plugins/antigravity-media-preview/README.md) | 突破右侧栏 `File Viewer` 的 20MB 展示上限与格式白名单限制，通过本机 `127.0.0.1` HTTP Range 流式播放大视频（含达芬奇 `.mov` HEVC/PCM 秒开）、大音频、超大图（含缩放平移与 HEIC/TIFF）及大 PDF，支持按需兼容代理缓存并与 `antigravity-video-sound` 无缝联动 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
 | [antigravity-cn-title](plugins/antigravity-cn-title/README.md) | 自动将左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语）并随对话进度动态演进，支持顶栏与会话右键一键刷新、单会话防覆写锁定及 `Settings -> General` 模型/思考深度/钥匙串密钥配置 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
+| [antigravity-notification-dedup](plugins/antigravity-notification-dedup/README.md) | 消除多开窗口时的重复系统通知与多重提示音：跨窗口按通知 ID / 会话 ID / 标题正文原子去重（严格只弹 1 次），并在任意聚焦窗口正查看该会话时自动抑制后台窗口误弹通知 | macOS，Antigravity App 2.32.0+（已验证 2.42.0） | 1.0.0 |
 
 ## 逐个插件安装与管理命令
 
@@ -207,6 +209,15 @@ npm --prefix plugins/antigravity-cn-title run check
 npm --prefix plugins/antigravity-cn-title test
 npm --prefix plugins/antigravity-cn-title run install:local
 npm --prefix plugins/antigravity-cn-title run status
+```
+
+多开窗口重复系统通知与提示音原子去重插件单独安装与管理：
+
+```sh
+npm --prefix plugins/antigravity-notification-dedup run check
+npm --prefix plugins/antigravity-notification-dedup test
+npm --prefix plugins/antigravity-notification-dedup run install:local
+npm --prefix plugins/antigravity-notification-dedup run status
 ```
 
 ## 后续新增插件
