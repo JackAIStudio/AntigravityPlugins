@@ -922,3 +922,104 @@ test('quick picker opens via Option+Shift+R, respects IME composition, supports 
   assert.equal(doc.querySelector('[data-ag-convo-drop-dock="1"]'), null);
   assert.equal(doc.querySelector('[data-ag-convo-selected="1"]'), null);
 });
+
+test('2.43+ New Chat canvas/toolbar drop, Add Context button, fallback drag without shield, and setPendingChatDrop fallback', () => {
+  const env = createMockBrowserEnv('/');
+  const { win, doc, MockNode, MockEvent } = env;
+  const dispatched = [];
+  const { shell, r1, r2 } = attachMockSidebarAndStore(env, { dispatchedActions: dispatched });
+  shell.setAttribute('role', 'navigation');
+  shell.setAttribute('aria-label', 'Sidebar');
+
+  // Build 2.43.1 New Chat home structure: [data-chat-drop-id="new-conversation"] -> [data-testid="agent-input-box"] -> .surface-composer-card
+  const newChatPage = new MockNode('DIV');
+  newChatPage.setAttribute('data-chat-drop-id', 'new-conversation');
+  newChatPage._rect = { left: 320, top: 40, right: 1500, bottom: 860, width: 1180, height: 820 };
+
+  const inputBox = new MockNode('DIV');
+  inputBox.setAttribute('data-testid', 'agent-input-box');
+  inputBox._rect = { left: 520, top: 680, right: 1290, bottom: 832, width: 770, height: 152 };
+
+  const card = new MockNode('DIV');
+  card.className = 'surface-composer-card';
+  card.setAttribute('data-chat-mention-drop-target', '');
+  card._rect = { left: 520, top: 724, right: 1290, bottom: 832, width: 770, height: 108 };
+
+  const editable = new MockNode('DIV');
+  editable.setAttribute('contenteditable', 'true');
+  editable.__lexicalEditor = { getEditorState: () => ({ toJSON: () => ({ root: { children: [] } }) }) };
+
+  const toolbar = new MockNode('DIV');
+  const addCtxBtn = new MockNode('BUTTON');
+  addCtxBtn.setAttribute('data-testid', 'add-context-button');
+  addCtxBtn.setAttribute('aria-label', 'Add Context');
+  toolbar.append(addCtxBtn);
+  card.append(editable, toolbar);
+  inputBox.append(card);
+  newChatPage.append(inputBox);
+  doc.body.append(newChatPage);
+
+  win.__antigravityConvoDropV1.update({ supported: true, message: '' });
+
+  // 1. Picker button mounts on 2.43+ capitalized "Add Context" / data-testid="add-context-button"
+  assert.equal(win.__antigravityConvoDropV1.inspect().pickerButtons, 1);
+
+  // 2. Style hides 2.43+ native drag tint and card highlight when convo-drop hovers
+  const styleText = doc.head.querySelector('#ag-convo-drop-global-style-v2')?.textContent || '';
+  assert.ok(styleText.includes('conversation-view-drag-tint'));
+  assert.ok(styleText.includes('input-card-drag-highlight'));
+
+  // 3. Fallback drag (NO native pointer-drag-shield!) dropped in New Chat upper canvas inserts via drop handler
+  const dropped = [];
+  const dropHandler = ev => {
+    if (ev.dataTransfer?.types.includes(CIDER_SCOPE_ITEM_MIME)) {
+      ev.preventDefault();
+      dropped.push(JSON.parse(ev.dataTransfer.getData(CIDER_SCOPE_ITEM_MIME)));
+    }
+  };
+  win.addEventListener('drop', dropHandler);
+
+  r1.link.dispatchEvent(new MockEvent('pointerdown', { bubbles: true, button: 0, clientX: 60, clientY: 110, pointerId: 11 }));
+  // Move out of sidebar (x=600, y=350 — New Chat blank canvas above composer card!) with NO shield mounted
+  win.dispatchEvent(new MockEvent('pointermove', { bubbles: true, buttons: 1, clientX: 600, clientY: 350, pointerId: 11 }));
+  assert.equal(win.__antigravityConvoDropV1.inspect().activeDrag, true);
+  assert.equal(win.__antigravityConvoDropV1.inspect().hoveredComposer, true);
+  assert.ok(doc.querySelector('[data-ag-convo-drop-ghost="1"]'), 'should show lightweight fallback ghost pill');
+
+  win.dispatchEvent(new MockEvent('pointerup', { bubbles: true, button: 0, clientX: 600, clientY: 350, pointerId: 11 }));
+  assert.equal(doc.querySelector('[data-ag-convo-drop-ghost="1"]'), null, 'ghost pill should be cleaned up on drop');
+  assert.equal(dropped.length, 1);
+  assert.equal(dropped[0].conversation.id, ID_1);
+
+  // 4. Drop on New Chat top toolbar (inside agent-input-box, above surface-composer-card) also succeeds
+  r2.link.dispatchEvent(new MockEvent('pointerdown', { bubbles: true, button: 0, clientX: 60, clientY: 150, pointerId: 12 }));
+  win.dispatchEvent(new MockEvent('pointermove', { bubbles: true, buttons: 1, clientX: 600, clientY: 700, pointerId: 12 }));
+  assert.equal(win.__antigravityConvoDropV1.inspect().hoveredComposer, true);
+  win.dispatchEvent(new MockEvent('pointerup', { bubbles: true, button: 0, clientX: 600, clientY: 700, pointerId: 12 }));
+  assert.equal(dropped.length, 2);
+  assert.equal(dropped[1].conversation.id, ID_2);
+
+  // 5. When native drop listener is absent (defaultPrevented === false), falls back to 2.43+ layout/setPendingChatDrop
+  win.removeEventListener('drop', dropHandler);
+  r1.link.dispatchEvent(new MockEvent('pointerdown', { bubbles: true, button: 0, clientX: 60, clientY: 110, pointerId: 13 }));
+  win.dispatchEvent(new MockEvent('pointermove', { bubbles: true, buttons: 1, clientX: 600, clientY: 760, pointerId: 13 }));
+  win.dispatchEvent(new MockEvent('pointerup', { bubbles: true, button: 0, clientX: 600, clientY: 760, pointerId: 13 }));
+
+  const pendingAction = dispatched.find(a => a.type === 'layout/setPendingChatDrop');
+  assert.ok(pendingAction, 'should fall back to layout/setPendingChatDrop when drop event is not handled');
+  assert.equal(pendingAction.payload.cascadeId, 'new-conversation');
+  assert.equal(pendingAction.payload.payload.type, 'conversation');
+  assert.equal(pendingAction.payload.payload.conversationId, ID_1);
+
+  // 6. Split-pane New Chat (wrapped in [data-pane-id]) keeps upper area free for native split, only captures input-box/card
+  const paneWrap = new MockNode('DIV');
+  paneWrap.setAttribute('data-pane-id', 'pane-2');
+  paneWrap.append(newChatPage);
+  doc.body.append(paneWrap);
+  r2.link.dispatchEvent(new MockEvent('pointerdown', { bubbles: true, button: 0, clientX: 60, clientY: 150, pointerId: 14 }));
+  win.dispatchEvent(new MockEvent('pointermove', { bubbles: true, buttons: 1, clientX: 600, clientY: 350, pointerId: 14 }));
+  assert.equal(win.__antigravityConvoDropV1.inspect().hoveredComposer, false, 'upper area of split-pane new chat stays open for native split');
+  win.dispatchEvent(new MockEvent('pointermove', { bubbles: true, buttons: 1, clientX: 600, clientY: 700, pointerId: 14 }));
+  assert.equal(win.__antigravityConvoDropV1.inspect().hoveredComposer, true, 'input-box toolbar in split-pane new chat still accepts mention drop');
+  win.dispatchEvent(new MockEvent('pointercancel', { bubbles: true, pointerId: 14 }));
+});

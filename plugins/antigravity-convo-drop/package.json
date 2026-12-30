@@ -1,6 +1,6 @@
 {
   "name": "antigravity-convo-drop",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "在 Antigravity 桌面版中全方位增强会话引用：拖拽引用（含打包多拖）、侧边栏菜单一键新会话并引用、⌘/⇧多选暂存篮子底部栏与全局 ⌥⇧R 多选搜索面板",

@@ -1,7 +1,7 @@
 (() => {
   const KEY = '__antigravityConvoDropV1';
-  const VERSION = '2.0.0';
-  const BUILD = '2.0.0-2';
+  const VERSION = '2.1.0';
+  const BUILD = '2.1.0-1';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.build === BUILD) return;
   window[KEY]?.remove();
@@ -17,6 +17,7 @@
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const IGNORED_PROJECT_IDS = new Set(['outside-of-project', 'pinned', 'section-pinned', 'section-team-agents', '']);
   const DRAG_THRESHOLD_PX = 5;
+  const FALLBACK_DRAG_THRESHOLD_PX = 12;
   const CONTEXT_TTL_MS = 15000;
   const MAX_PICKER_RENDER = 100;
 
@@ -41,6 +42,7 @@
   let pickerFilteredItems = [];
   let scanScheduled = 0;
   let busyNewConvo = false;
+  const pendingDropTimers = new Set();
 
   /** @type {Array<{ cascadeId: string, title: string, lastModifiedTime: string, lastModifiedMs: number, source: string, projectId: string, projectName: string }>} */
   let basket = [];
@@ -63,7 +65,9 @@
   const globalStyle = document.createElement('style');
   globalStyle.id = STYLE_ID;
   globalStyle.textContent = `
-    html[${HOVER_ATTR}="1"] body > div.fixed.pointer-events-none.bg-primary[class*="z-[5000]"] {
+    html[${HOVER_ATTR}="1"] body > div.fixed.pointer-events-none.bg-primary[class*="z-[5000]"],
+    html[${HOVER_ATTR}="1"] [data-testid="conversation-view-drag-tint"],
+    html[${HOVER_ATTR}="1"] [data-testid="input-card-drag-highlight"] {
       opacity: 0 !important;
       visibility: hidden !important;
       transition: none !important;
@@ -191,6 +195,77 @@
   overlayTitle.className = 'title';
   overlayPill.append(overlayIcon, overlayAction, overlayTitle);
   overlayShadow.append(overlayStyle, overlayPill);
+
+  // ---- Fallback Drag Ghost Pill (only when native pointer-drag-shield is inactive) ----
+  const ghostHost = document.createElement('ag-convo-drop-ghost');
+  ghostHost.setAttribute('data-ag-convo-drop-ghost', '1');
+  ghostHost.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483590;pointer-events:none;display:none;transform:translate3d(-9999px,-9999px,0);';
+  const ghostShadow = ghostHost.attachShadow({ mode: 'open' });
+  const ghostStyle = document.createElement('style');
+  ghostStyle.textContent = `
+    :host {
+      font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      color: var(--foreground, #1f2328);
+    }
+    .ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 240px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--primary, #4f7df3) 40%, transparent);
+      background: color-mix(in srgb, var(--background, #ffffff) 94%, transparent);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+      white-space: nowrap;
+    }
+    .icon {
+      display: inline-flex;
+      align-items: center;
+      color: var(--primary, #4f7df3);
+      flex: 0 0 auto;
+    }
+    svg {
+      width: 13px;
+      height: 13px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.85;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+  `;
+  const ghostPill = document.createElement('div');
+  ghostPill.className = 'ghost';
+  const ghostIcon = document.createElement('span');
+  ghostIcon.className = 'icon';
+  ghostIcon.innerHTML = chatIcon;
+  const ghostLabel = document.createElement('span');
+  ghostLabel.className = 'label';
+  ghostPill.append(ghostIcon, ghostLabel);
+  ghostShadow.append(ghostStyle, ghostPill);
+
+  function showGhost(x, y, p) {
+    if (removed || !p) return;
+    const items = getDragItemsForPending(p);
+    ghostLabel.textContent = items.length > 1
+      ? `${items.length} 个会话 · ${items[0].title}`
+      : (p.title || 'conversation');
+    if (!ghostHost.isConnected && document.body) document.body.append(ghostHost);
+    ghostHost.style.display = 'block';
+    ghostHost.style.transform = `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 14)}px, 0)`;
+  }
+
+  function hideGhost() {
+    ghostHost.style.display = 'none';
+    if (ghostHost.isConnected) ghostHost.remove();
+  }
 
   // ---- Toast Notice ----
   const noticeHost = document.createElement('ag-convo-drop-notice');
@@ -793,31 +868,98 @@
     return cards;
   }
 
+  function getSidebarRect() {
+    const nav = document.querySelector('[role="navigation"][aria-label="Sidebar"]')
+      || document.querySelector('[data-testid="conversation-list-sidebar"]');
+    if (!nav || !isElementVisible(nav)) return null;
+    return nav.getBoundingClientRect();
+  }
+
+  function isPointInSidebar(x, y) {
+    const rect = getSidebarRect();
+    return Boolean(rect && isPointInsideRect(x, y, rect));
+  }
+
+  function isNewConversationContainer(el) {
+    if (!el || typeof el.getAttribute !== 'function') return false;
+    const dropId = el.getAttribute('data-chat-drop-id') || '';
+    return dropId.startsWith('new-conversation');
+  }
+
+  function findNewChatContainerForCard(card) {
+    if (!card) return null;
+    let cur = card.parentElement;
+    while (cur) {
+      if (isNewConversationContainer(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   function findComposerCardAt(x, y) {
+    const visible = listVisibleComposerCards();
+    if (!visible.length) return null;
+
+    // 1. Direct hit on .surface-composer-card
     const candidates = [];
-    for (const card of listVisibleComposerCards()) {
+    for (const card of visible) {
       const rect = card.getBoundingClientRect();
       if (!isPointInsideRect(x, y, rect)) continue;
       if (isCoveredByModal(x, y, card)) continue;
       candidates.push({ card, area: rect.width * rect.height });
     }
-    if (!candidates.length) return null;
     if (candidates.length === 1) return candidates[0].card;
+    if (candidates.length > 1) {
+      const shield = document.querySelector('[data-testid="pointer-drag-shield"]');
+      const prevPe = shield ? shield.style.pointerEvents : '';
+      if (shield) shield.style.pointerEvents = 'none';
+      let topEl = null;
+      try {
+        topEl = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
+      } finally {
+        if (shield) shield.style.pointerEvents = prevPe;
+      }
+      const topCard = topEl?.closest?.('.surface-composer-card');
+      if (topCard && candidates.some(c => c.card === topCard)) return topCard;
 
-    const shield = document.querySelector('[data-testid="pointer-drag-shield"]');
-    const prevPe = shield ? shield.style.pointerEvents : '';
-    if (shield) shield.style.pointerEvents = 'none';
-    let topEl = null;
-    try {
-      topEl = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
-    } finally {
-      if (shield) shield.style.pointerEvents = prevPe;
+      candidates.sort((a, b) => a.area - b.area);
+      return candidates[0].card;
     }
-    const topCard = topEl?.closest?.('.surface-composer-card');
-    if (topCard && candidates.some(c => c.card === topCard)) return topCard;
 
-    candidates.sort((a, b) => a.area - b.area);
-    return candidates[0].card;
+    if (isPointInSidebar(x, y)) return null;
+
+    // 2. Hit on the surrounding composer box (e.g. New Chat 2.43+ top project/location toolbar or outer border)
+    const boxCandidates = [];
+    for (const card of visible) {
+      const box = card.closest('[data-testid="agent-input-box"]') || card.closest('.surface-composer');
+      if (!box) continue;
+      const rect = box.getBoundingClientRect();
+      if (!isPointInsideRect(x, y, rect)) continue;
+      if (isCoveredByModal(x, y, card)) continue;
+      boxCandidates.push({ card, area: rect.width * rect.height });
+    }
+    if (boxCandidates.length) {
+      boxCandidates.sort((a, b) => a.area - b.area);
+      return boxCandidates[0].card;
+    }
+
+    // 3. New Chat standalone home canvas (no split-pane target [data-pane-id]): dropping anywhere in the New Chat area targets its composer card
+    const newChatCandidates = [];
+    for (const card of visible) {
+      const container = findNewChatContainerForCard(card);
+      if (!container) continue;
+      if (container.closest('[data-pane-id]') || container.querySelector('[data-pane-id]')) continue;
+      const rect = container.getBoundingClientRect();
+      if (!isPointInsideRect(x, y, rect)) continue;
+      if (isCoveredByModal(x, y, card)) continue;
+      newChatCandidates.push({ card, area: rect.width * rect.height });
+    }
+    if (newChatCandidates.length) {
+      newChatCandidates.sort((a, b) => a.area - b.area);
+      return newChatCandidates[0].card;
+    }
+
+    return null;
   }
 
   function findActiveComposerCard(preferredCard = null) {
@@ -941,6 +1083,47 @@
       lastFocusedCard = card;
       return { ok: true, inserted: toInsert.length, skipped };
     }
+
+    // 2.43+ native fallback: dispatch layout/setPendingChatDrop when a chat drop container is present
+    const chatDropId = card.closest('[data-chat-drop-id]')?.getAttribute('data-chat-drop-id') || '';
+    const store = chatDropId ? findStore(card) : null;
+    if (chatDropId && store && typeof store.dispatch === 'function') {
+      const snap = getStoreSnapshot(card);
+      const dispatchOne = item => {
+        const rawSummary = snap.summaries?.[item.cascadeId] || snap.externalSummaries?.[item.cascadeId] || null;
+        const payload = {
+          type: 'conversation',
+          conversationId: item.cascadeId,
+          title: item.title || 'conversation',
+          source: item.source || '',
+        };
+        if (rawSummary?.lastModifiedTime) payload.lastModifiedTime = rawSummary.lastModifiedTime;
+        try {
+          store.dispatch({
+            type: 'layout/setPendingChatDrop',
+            payload: { cascadeId: chatDropId, payload },
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      if (dispatchOne(toInsert[0])) {
+        for (let i = 1; i < toInsert.length; i++) {
+          const nextItem = toInsert[i];
+          const tid = setTimeout(() => {
+            pendingDropTimers.delete(tid);
+            if (!removed) dispatchOne(nextItem);
+          }, i * 40);
+          pendingDropTimers.add(tid);
+        }
+        totalInserted += toInsert.length;
+        lastFocusedCard = card;
+        return { ok: true, inserted: toInsert.length, skipped };
+      }
+    }
+
     return { ok: false, inserted: 0, skipped };
   }
 
@@ -1432,7 +1615,9 @@
 
     for (const card of document.querySelectorAll('.surface-composer-card')) {
       if (pickerBtnMounts.has(card)) continue;
-      const addCtxBtn = card.querySelector('button[aria-label="Add context"]');
+      const addCtxBtn = card.querySelector(
+        'button[data-testid="add-context-button"], button[aria-label="Add Context"], button[aria-label="Add context"]',
+      );
       if (!addCtxBtn || !addCtxBtn.parentElement) continue;
 
       const host = document.createElement('ag-convo-drop-picker-btn');
@@ -1768,8 +1953,10 @@
 
   function mountDockContainer() {
     const listSidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
-    let shell = listSidebar;
-    for (let i = 0; i < 4 && shell; i++) shell = shell.parentElement;
+    let shell = listSidebar?.closest?.('[role="navigation"][aria-label="Sidebar"]') || listSidebar;
+    if (shell === listSidebar) {
+      for (let i = 0; i < 4 && shell; i++) shell = shell.parentElement;
+    }
     const sidebarVisible = Boolean(shell && isElementVisible(shell) && shell.getBoundingClientRect().width >= 160);
 
     if (sidebarVisible && shell) {
@@ -2523,6 +2710,7 @@
 
   function resetDragState() {
     pending = null;
+    hideGhost();
     setHoveredCard(null, null);
   }
 
@@ -2552,6 +2740,13 @@
         }));
       } catch {}
     }
+
+    try {
+      const store = findStore(document.body);
+      if (store?.getState?.()?.layout?.dragOverChatCascadeId != null) {
+        store.dispatch?.({ type: 'layout/setDragOverChatCascadeId', payload: null });
+      }
+    } catch {}
   }
 
   // ---- Multi-Select Range Helper (Visual Top-to-Bottom Order) ----
@@ -2657,6 +2852,7 @@
       startY: event.clientY,
       pointerId: event.pointerId,
       active: false,
+      fallbackDrag: false,
     };
   }
 
@@ -2666,13 +2862,31 @@
       resetDragState();
       return;
     }
+    const dist = Math.max(Math.abs(event.clientX - pending.startX), Math.abs(event.clientY - pending.startY));
+    const nativeActive = isNativeDragActive();
+
     if (!pending.active) {
-      const dist = Math.max(Math.abs(event.clientX - pending.startX), Math.abs(event.clientY - pending.startY));
-      if (dist >= DRAG_THRESHOLD_PX && isNativeDragActive()) {
+      if (dist >= DRAG_THRESHOLD_PX && nativeActive) {
         pending.active = true;
+        pending.fallbackDrag = false;
+      } else if (
+        dist >= FALLBACK_DRAG_THRESHOLD_PX
+        && !isPointInSidebar(event.clientX, event.clientY)
+        && listVisibleComposerCards().length > 0
+      ) {
+        pending.active = true;
+        pending.fallbackDrag = true;
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
       } else {
         return;
       }
+    }
+
+    if (pending.fallbackDrag && nativeActive) {
+      pending.fallbackDrag = false;
+      hideGhost();
+    } else if (pending.fallbackDrag) {
+      showGhost(event.clientX, event.clientY, pending);
     }
 
     const card = findComposerCardAt(event.clientX, event.clientY);
@@ -2682,14 +2896,20 @@
   function onPointerUp(event) {
     if (removed || !pending) return;
     const current = pending;
-    const wasActive = current.active || (
-      Math.max(Math.abs(event.clientX - current.startX), Math.abs(event.clientY - current.startY)) >= DRAG_THRESHOLD_PX
-      && isNativeDragActive()
-    );
+    const dist = Math.max(Math.abs(event.clientX - current.startX), Math.abs(event.clientY - current.startY));
+    const wasActive = current.active
+      || (dist >= DRAG_THRESHOLD_PX && isNativeDragActive())
+      || (dist >= FALLBACK_DRAG_THRESHOLD_PX && !isPointInSidebar(event.clientX, event.clientY));
     const targetCard = wasActive ? findComposerCardAt(event.clientX, event.clientY) : null;
 
     resetDragState();
-    if (!targetCard) return;
+    if (!targetCard) {
+      if (current.fallbackDrag) {
+        suppressClickRow = current.rowEl;
+        suppressClickUntil = Date.now() + 350;
+      }
+      return;
+    }
 
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -2861,6 +3081,8 @@
       closePicker();
       clearTimeout(noticeTimer);
       clearTimeout(scanScheduled);
+      for (const tid of pendingDropTimers) clearTimeout(tid);
+      pendingDropTimers.clear();
       observer?.disconnect();
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('pointermove', onPointerMove, true);
@@ -2882,6 +3104,7 @@
       pickerBtnMounts.clear();
       globalStyle.remove();
       overlayHost.remove();
+      ghostHost.remove();
       noticeHost.remove();
       dockHost.remove();
       pickerHost.remove();
