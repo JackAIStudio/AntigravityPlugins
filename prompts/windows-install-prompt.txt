@@ -1,0 +1,33 @@
+请帮我查看并按需安装一套开源的 Antigravity 桌面增强插件，仓库地址是：
+https://github.com/JackAIStudio/AntigravityPlugins.git
+
+我不太懂技术操作，请全程用通俗中文跟我沟通，不要让我自己敲复杂命令，严格按下面步骤来：
+
+一、先去仓库看有哪些插件，并给我讲清楚作用
+1. 先检查我这台 Windows 电脑是否安装了 git 和 Node.js（建议 Node.js 22+ 或 24+）。如果缺少环境，先用大白话告诉我需要装什么，征得我同意后再帮我装。
+2. 把这个仓库克隆到 %USERPROFILE%\AntigravityPlugins（或在线读取仓库内容），仔细看根目录的 README.md 和 plugins/ 目录下各个插件的说明。
+3. 看完后，不要把十几个插件一股脑全装上——请结合我平时用电脑和 Antigravity 的使用场景，用最直白的大白话告诉我：
+   - 这套仓库里有哪些插件对我最实用、各自解决什么麻烦，各举一个具体的使用例子；
+   - 哪些插件偏写代码或剪视频、我平时可能用不到，可以先跳过；
+   - 帮我推荐一个精简清单，问我想先试哪几个，等我挑好再动手。
+
+二、按 Windows 环境改造适配（原理通用，不动原版软件）
+这套仓库原版面向 macOS，零第三方依赖（不需要 npm install），核心原理是通过本机 127.0.0.1 调试端口（CDP）连接 Electron 客户端界面注入增强功能。移植到 Windows 时请遵守以下原则：
+1. 原仓库 %USERPROFILE%\AntigravityPlugins 保持只读参考；新建独立目录 %USERPROFILE%\AntigravityPlugins-win 存放 Windows 适配版，绝不修改原版 Antigravity 安装包。
+2. 前端核心（各插件的 client.js）大部分基于 Electron/Chromium 可直接复用，注意做好 Windows 兼容：
+   - 快捷键与提示适配 Ctrl（替代 Cmd，兼容 Ctrl+C / Ctrl+V、Ctrl 多选等）；
+   - 本地文件路径解析兼容 Windows 盘符与反斜杠（如 file:///C:/... 与 C:\...）。
+3. 桌面启动方式替代（对应原版 launcher）：
+   - 自动定位我本机 Antigravity.exe 路径，在桌面创建一个名为「Antigravity Plus」的快捷方式（或无黑框启动入口），带上参数：
+     --remote-debugging-port=0 --remote-debugging-address=127.0.0.1
+   - 如果启动时普通原版正在运行，提醒我先完全退出原版再双击这个图标打开。
+4. 后台常驻与系统命令替换：
+   - 端口文件改读 Windows 实际路径（如 %APPDATA%\Antigravity\DevToolsActivePort，先核实本机真实位置）和 %USERPROFILE%\.gemini\antigravity；
+   - 后台守护进程改用 Windows 无黑框方式常驻（可选开机自启），并配套准备好一键查看状态、停用和彻底卸载的方法；
+   - 涉及系统能力的插件按 Windows 替换：例如右键定位/打开文件改用 explorer.exe /select,"<路径>" 和系统默认打开方式；粘贴多文件兜底改用 PowerShell（Get-Clipboard -Format FileDropList）读取 Windows 剪贴板文件列表；涉及 API Key 的改用 Windows 凭据管理器或本机受限配置文件。
+
+三、分两步稳妥安装，先试跑 1 个再装其余
+1. 等我选好插件后，第一步先只适配并安装「Antigravity Plus」桌面快捷方式 + 1 个最直观的插件（例如聊天文件右键直接打开/定位文件夹）。
+2. 装好后，用最简单的话教我：先退出原版 Antigravity，再双击桌面的「Antigravity Plus」打开，并给我一个 30 秒内就能看到效果的小测试动作。
+3. 等我确认第 1 个跑通、确实好用后，再帮我把选好的其余插件一起适配装上并自检状态。
+4. 最后告诉我：如果以后某个或全部插件不想用了，我只要跟你说一声，你就能帮我把后台进程和桌面快捷方式彻底卸载干净。

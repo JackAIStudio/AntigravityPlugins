@@ -8,7 +8,7 @@
 
 ## 环境要求与快速开始
 
-- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.43.1`，各插件适配版本见下表；前端 `client.js` 基于 Electron/Chromium，可参考相同原理移植至 Windows）
+- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.43.1`，各插件适配版本见下表；Windows 用户可将 [prompts/windows-install-prompt.txt](prompts/windows-install-prompt.txt) 发给本机 Antigravity，由 AI 阅读本仓库并按相同原理改造适配）
 - **运行环境**：Node.js `>= 24.0.0`（全部插件仅使用 Node.js 标准库，**无需运行 `npm install`**）
 
 ```sh
