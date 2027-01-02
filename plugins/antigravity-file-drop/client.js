@@ -1,7 +1,7 @@
 (() => {
   const KEY = '__antigravityFileDropV1';
   const BINDING = '__antigravityFileDropRequestV1';
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
   const STYLE_ATTR = 'data-ag-file-drop-style';
   const SUPPRESS_MODAL_ATTR = 'data-ag-file-drop-suppress-limit-modal';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
@@ -16,6 +16,13 @@
     AUDIO_BYTES: 20 * 1024 * 1024,
     ZIP_BYTES: 20 * 1024 * 1024,
     GENERAL_BYTES: 20 * 1024 * 1024,
+  };
+
+  const PASTE_SUPPLEMENT_LIMITS = {
+    MAX_ATTACHMENTS: 5,
+    TOTAL_MEDIA_BUDGET_BYTES: Math.floor(19.5 * 1024 * 1024),
+    MAX_SINGLE_READ_BYTES: 20 * 1024 * 1024,
+    MAX_BATCH_RAW_BYTES: 36 * 1024 * 1024,
   };
 
   const INLINE_IMAGE_MIMES = new Set([
@@ -64,13 +71,62 @@
     'dart', 'scala', 'gradle',
   ]);
 
+  const EXT_TO_MIME = new Map([
+    ['png', 'image/png'],
+    ['jpg', 'image/jpeg'],
+    ['jpeg', 'image/jpeg'],
+    ['gif', 'image/gif'],
+    ['svg', 'image/svg+xml'],
+    ['webp', 'image/webp'],
+    ['pdf', 'application/pdf'],
+    ['doc', 'application/msword'],
+    ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['xls', 'application/vnd.ms-excel'],
+    ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['ppt', 'application/vnd.ms-powerpoint'],
+    ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['zip', 'application/zip'],
+    ['mp4', 'video/mp4'],
+    ['webm', 'video/webm'],
+    ['mov', 'video/quicktime'],
+    ['mkv', 'video/x-matroska'],
+    ['avi', 'video/x-msvideo'],
+    ['m4v', 'video/x-m4v'],
+    ['wav', 'audio/wav'],
+    ['mp3', 'audio/mpeg'],
+    ['m4a', 'audio/m4a'],
+    ['aac', 'audio/aac'],
+    ['ogg', 'audio/ogg'],
+    ['flac', 'audio/flac'],
+    ['opus', 'audio/opus'],
+    ['weba', 'audio/webm'],
+    ['txt', 'text/plain'],
+    ['csv', 'text/csv'],
+    ['md', 'text/markdown'],
+    ['markdown', 'text/markdown'],
+    ['html', 'text/html'],
+    ['htm', 'text/html'],
+    ['css', 'text/css'],
+    ['js', 'text/javascript'],
+    ['mjs', 'text/javascript'],
+    ['cjs', 'text/javascript'],
+    ['ts', 'text/x-typescript'],
+    ['tsx', 'text/x-typescript'],
+    ['py', 'text/x-python'],
+    ['xml', 'application/xml'],
+    ['json', 'application/json'],
+  ]);
+
   const CHECK_POINTS_MS = [140, 320, 650, 1100, 1800];
   const FAST_REJECT_MIN_MS = 120;
   const NON_ASYNC_SETTLE_MS = 450;
   const ASYNC_SETTLE_MS = 1800;
+  const ASYNC_PROGRESS_GRACE_MS = 1200;
+  const ASYNC_MAX_WAIT_MS = 6500;
   const ZIP_AFTER_END_MS = 450;
   const ZIP_MAX_WAIT_MS = 15000;
   const CLIPBOARD_REQUEST_TIMEOUT_MS = 1200;
+  const CLIPBOARD_FILE_DATA_TIMEOUT_MS = 6000;
   const NOTICE_DURATION_MS = 3200;
   const NOTICE_FADE_MS = 180;
   const POST_INSERT_ALERT_TAIL_MS = 450;
@@ -80,15 +136,18 @@
   let totalDropsObserved = 0;
   let totalPastesObserved = 0;
   let totalInserted = 0;
+  let totalSupplemented = 0;
   let totalDismissedAlerts = 0;
   let totalDismissedModals = 0;
   let lastInsertedPaths = [];
+  let lastSupplementedPaths = [];
   let lastNotice = null;
   let lastShiftPasteAt = 0;
   const activeTransactions = new Set();
   const focusTimers = new Set();
   const pendingRequests = new Map();
   const requestResolvers = new Map();
+  const syntheticDropEvents = new WeakSet();
   let requestCounter = 0;
 
   // ---- Zero-flash suppression style for non-blocking Upload Limit modals ----
@@ -413,6 +472,138 @@
     return String(type).split(';')[0].trim().toLowerCase();
   }
 
+  function guessMimeFromExtension(name = '') {
+    return EXT_TO_MIME.get(getExtension(name)) || '';
+  }
+
+  function computeAsyncSettleTimeoutMs(asyncCount = 1) {
+    const count = Math.max(1, Number(asyncCount) || 1);
+    return Math.min(5000, ASYNC_SETTLE_MS + (count - 1) * 700);
+  }
+
+  function isNativePasteSupplementCandidate(item) {
+    if (!item || item.isDirectory) return false;
+    const size = Number(item.size) || 0;
+    if (size <= 0) return false;
+
+    const mime = getBaseMime(item.type) || guessMimeFromExtension(item.name);
+    const ext = getExtension(item.name);
+
+    if (INLINE_IMAGE_MIMES.has(mime)) return size <= PASTE_SUPPLEMENT_LIMITS.MAX_SINGLE_READ_BYTES;
+    if (mime === 'application/pdf' || ext === 'pdf') return size <= SIZE_LIMITS.PDF_BYTES;
+    if (DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)) return size <= SIZE_LIMITS.DOCUMENT_BYTES;
+    if (AUDIO_MIMES.has(mime) || AUDIO_EXTS.has(ext)) return size <= SIZE_LIMITS.AUDIO_BYTES;
+    if (mime === 'video/mp4' || mime === 'video/webm' || ext === 'mp4' || ext === 'webm') return size <= SIZE_LIMITS.GENERAL_BYTES;
+    if (ZIP_MIMES.has(mime) || ext === 'zip') return size <= SIZE_LIMITS.ZIP_BYTES;
+    if (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) return size <= SIZE_LIMITS.TEXT_BYTES;
+    return false;
+  }
+
+  function estimateNativeAttachmentBytes(item) {
+    if (!item || item.isDirectory) return 0;
+    const size = Math.max(0, Number(item.size) || 0);
+    const mime = getBaseMime(item.type) || guessMimeFromExtension(item.name);
+    if (INLINE_IMAGE_MIMES.has(mime) && mime !== 'image/svg+xml') {
+      return Math.min(size, 1024 * 1024) + 10 * 1024;
+    }
+    return size;
+  }
+
+  function matchNativePastedItem(allItems = [], nativeHint = null) {
+    if (!nativeHint || !Array.isArray(allItems) || allItems.length === 0) return null;
+    const hintPath = normalizeAbsolutePath(nativeHint.absPath || '');
+    if (hintPath) {
+      const exact = allItems.find(item => !item.isDirectory && normalizeAbsolutePath(item.absPath) === hintPath);
+      if (exact) return exact;
+    }
+    const hintName = String(nativeHint.name || '').trim().toLowerCase();
+    const hintSize = Number(nativeHint.size) || 0;
+    if (!hintName) return null;
+
+    if (hintSize > 0) {
+      const byNameAndSize = allItems.find(item =>
+        !item.isDirectory
+        && String(item.name || '').trim().toLowerCase() === hintName
+        && Number(item.size) === hintSize);
+      if (byNameAndSize) return byNameAndSize;
+    }
+    return allItems.find(item =>
+      !item.isDirectory && String(item.name || '').trim().toLowerCase() === hintName) || null;
+  }
+
+  function selectPasteSupplementItems(allItems = [], {
+    nativeHandledItem = null,
+    acceptedPaths = new Set(),
+    beforeMediaCount = 0,
+    beforeMediaBytes = 0,
+    maxAttachments = PASTE_SUPPLEMENT_LIMITS.MAX_ATTACHMENTS,
+    maxTotalBytes = PASTE_SUPPLEMENT_LIMITS.TOTAL_MEDIA_BUDGET_BYTES,
+    maxRawReadBytes = PASTE_SUPPLEMENT_LIMITS.MAX_BATCH_RAW_BYTES,
+  } = {}) {
+    const skippedReasons = new Map();
+    if (!Array.isArray(allItems) || allItems.length <= 1) {
+      return { candidates: [], skippedReasons };
+    }
+
+    const acceptedSet = acceptedPaths instanceof Set ? acceptedPaths : new Set(acceptedPaths || []);
+    const nativePath = nativeHandledItem?.absPath ? normalizeAbsolutePath(nativeHandledItem.absPath) : '';
+
+    let usedSlots = Math.max(0, Number(beforeMediaCount) || 0);
+    let projectedBytes = Math.max(0, Number(beforeMediaBytes) || 0);
+
+    for (const item of allItems) {
+      if (acceptedSet.has(item.absPath)) {
+        usedSlots += 1;
+        projectedBytes += estimateNativeAttachmentBytes(item);
+      }
+    }
+
+    if (nativeHandledItem && !acceptedSet.has(nativeHandledItem.absPath)) {
+      const nativeWillLikelyFail = predictLikelyRejected(nativeHandledItem, {
+        beforeMediaCount: usedSlots,
+        maxAttachments,
+        source: 'paste',
+      });
+      if (!nativeWillLikelyFail && isNativePasteSupplementCandidate(nativeHandledItem)) {
+        usedSlots += 1;
+        projectedBytes += estimateNativeAttachmentBytes(nativeHandledItem);
+      }
+    }
+
+    const candidates = [];
+    let rawBytes = 0;
+
+    for (const item of allItems) {
+      if (!item || item.isDirectory) continue;
+      const norm = normalizeAbsolutePath(item.absPath);
+      if (!norm || acceptedSet.has(item.absPath) || (nativePath && norm === nativePath)) continue;
+      if (!isNativePasteSupplementCandidate(item)) continue;
+
+      if (usedSlots >= maxAttachments) {
+        skippedReasons.set(item.absPath, 'Maximum number of attachments reached');
+        continue;
+      }
+
+      const estBytes = estimateNativeAttachmentBytes(item);
+      if (projectedBytes + estBytes > maxTotalBytes) {
+        skippedReasons.set(item.absPath, 'Skipped to keep combined attachments within 20MB limit');
+        continue;
+      }
+
+      const size = Math.max(0, Number(item.size) || 0);
+      if (rawBytes + size > maxRawReadBytes) {
+        continue;
+      }
+
+      candidates.push(item);
+      usedSlots += 1;
+      projectedBytes += estBytes;
+      rawBytes += size;
+    }
+
+    return { candidates, skippedReasons };
+  }
+
   function isAsyncMediaCandidate(item) {
     if (!item || item.isDirectory) return false;
     const mime = getBaseMime(item.type);
@@ -589,6 +780,7 @@
     const uploadLimitMatch = msg.match(/this file exceeds the (\d+(?:\.\d+)?)\s*mb upload limit/i);
     if (uploadLimitMatch) return `超出原生 ${uploadLimitMatch[1]}MB 附件限制`;
     if (/maximum number of attachments|too many files to upload/i.test(msg)) return '已达原生附件数量上限';
+    if (/skipped to keep combined attachments within 20mb/i.test(msg)) return '为避免超出原生 20MB 总大小限制';
     if (/folder is nested too deeply/i.test(msg)) return '文件夹嵌套层级超出原生限制';
     if (/folder exceeds file count limit/i.test(msg)) return '文件夹文件数超出原生限制';
     if (/folder exceeds size limit/i.test(msg)) return '文件夹体积超出原生限制';
@@ -897,6 +1089,198 @@
         resolve([]);
       }
     });
+  }
+
+  function requestClipboardFileDataFromDaemon(absPath) {
+    if (removed || !hasClipboardBinding() || typeof absPath !== 'string' || !absPath) {
+      return Promise.resolve(null);
+    }
+    const requestId = createRequestId();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        resolve(null);
+      }, CLIPBOARD_FILE_DATA_TIMEOUT_MS);
+
+      pendingRequests.set(requestId, { requestId, action: 'readClipboardFileData', path: absPath });
+      requestResolvers.set(requestId, (result) => {
+        clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        resolve(result?.ok && result.file ? result.file : null);
+      });
+
+      try {
+        window[BINDING](requestId);
+      } catch {
+        clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        requestResolvers.delete(requestId);
+        resolve(null);
+      }
+    });
+  }
+
+  function decodeBase64ToBytes(base64) {
+    if (typeof base64 !== 'string' || !base64) return null;
+    try {
+      if (typeof atob === 'function') {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
+      }
+      if (typeof Buffer === 'function') {
+        return new Uint8Array(Buffer.from(base64, 'base64'));
+      }
+    } catch {}
+    return null;
+  }
+
+  function buildNativeFileFromDaemonPayload(payload) {
+    if (!payload || typeof payload.base64 !== 'string' || !payload.name) return null;
+    const bytes = decodeBase64ToBytes(payload.base64);
+    if (!bytes || bytes.length === 0) return null;
+    const mime = payload.type || guessMimeFromExtension(payload.name) || 'application/octet-stream';
+    if (typeof File === 'function') {
+      try {
+        return new File([bytes], payload.name, { type: mime });
+      } catch {}
+    }
+    return {
+      name: payload.name,
+      size: bytes.length,
+      type: mime,
+      _bytes: bytes,
+      async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
+    };
+  }
+
+  function extractPrimaryNativePasteFileHint(dt) {
+    if (!dt) return null;
+    const items = Array.from(dt.items || []);
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      let isDirectory = false;
+      try { isDirectory = Boolean(item.webkitGetAsEntry?.()?.isDirectory); } catch {}
+      if (isDirectory) continue;
+      let file = null;
+      try { file = item.getAsFile?.() || null; } catch {}
+      if (file) {
+        return {
+          absPath: resolveLocalPath(file),
+          name: String(file.name || ''),
+          size: Number(file.size) || 0,
+          type: String(file.type || ''),
+        };
+      }
+    }
+    const files = Array.from(dt.files || []);
+    for (const file of files) {
+      if (!file) continue;
+      return {
+        absPath: resolveLocalPath(file),
+        name: String(file.name || ''),
+        size: Number(file.size) || 0,
+        type: String(file.type || ''),
+      };
+    }
+    return null;
+  }
+
+  function findComposerFileInput(ctx) {
+    const roots = [ctx?.card, ctx?.inputBox].filter(r => r && r.isConnected);
+    const candidates = [];
+    const seen = new Set();
+    const pushMatches = (root) => {
+      if (!root || !root.isConnected) return;
+      for (const el of (root.querySelectorAll?.('input[type="file"]') || [])) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (el.disabled) continue;
+        if (el.hasAttribute?.('webkitdirectory') || el.webkitdirectory) continue;
+        if (el.getAttribute?.('data-testid') === 'upload-project-files-input') continue;
+        candidates.push(el);
+      }
+    };
+    for (const root of roots) {
+      pushMatches(root.querySelector?.('.agy-composer-footer'));
+    }
+    for (const root of roots) {
+      pushMatches(root);
+    }
+    return candidates.find(el => Boolean(el.multiple) || el.hasAttribute?.('multiple')) || candidates[0] || null;
+  }
+
+  function feedFilesToNativeComposer(ctx, files) {
+    if (!ctx?.card?.isConnected || !Array.isArray(files) || files.length === 0) return false;
+    if (typeof DataTransfer !== 'function') return false;
+    const dt = new DataTransfer();
+    for (const file of files) {
+      if (file) dt.items.add(file);
+    }
+    if (!dt.files || dt.files.length === 0) return false;
+
+    const input = findComposerFileInput(ctx);
+    if (input && input.isConnected) {
+      try {
+        const beforeMediaCount = readMediaSnapshot(ctx).mediaCount;
+        const proto = typeof HTMLInputElement === 'function' ? HTMLInputElement.prototype : null;
+        const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'files') : null;
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(input, dt.files);
+        } else {
+          input.files = dt.files;
+        }
+        const beforeValue = typeof input.value === 'string' ? input.value : '';
+        const changeEv = typeof Event === 'function'
+          ? new Event('change', { bubbles: true })
+          : { type: 'change', target: input, currentTarget: input };
+        input.dispatchEvent?.(changeEv);
+
+        const clearedFiles = !input.files || input.files.length === 0;
+        const clearedValue = Boolean(beforeValue) && input.value === '';
+        const mediaGrew = readMediaSnapshot(ctx).mediaCount > beforeMediaCount;
+        if (clearedFiles || clearedValue || mediaGrew) {
+          return true;
+        }
+
+        const propsKey = Object.keys(input).find(k => k.startsWith('__reactProps$'));
+        const reactOnChange = propsKey && input[propsKey]?.onChange;
+        if (typeof reactOnChange === 'function') {
+          reactOnChange({ target: input, currentTarget: input });
+          const afterClear = !input.files || input.files.length === 0;
+          const afterValueClear = Boolean(beforeValue) && input.value === '';
+          const afterMediaGrew = readMediaSnapshot(ctx).mediaCount > beforeMediaCount;
+          if (afterClear || afterValueClear || afterMediaGrew) {
+            return true;
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      const target = ctx.editable?.isConnected ? ctx.editable : ctx.card;
+      let dropEv = null;
+      if (typeof DragEvent === 'function') {
+        dropEv = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+      } else if (typeof Event === 'function') {
+        dropEv = new Event('drop', { bubbles: true, cancelable: true });
+        try { Object.defineProperty(dropEv, 'dataTransfer', { value: dt }); } catch { dropEv.dataTransfer = dt; }
+      } else {
+        dropEv = { type: 'drop', target, dataTransfer: dt, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      }
+      if (dropEv) {
+        syntheticDropEvents.add(dropEv);
+        target.dispatchEvent?.(dropEv);
+        return true;
+      }
+    } catch {}
+
+    return false;
   }
 
   function resolveLocalPath(file) {
@@ -1220,15 +1604,23 @@
       const list = ctx.imperative?.getMediaAttachments?.();
       if (Array.isArray(list)) {
         const mediaNames = list.map(m => String(m?.description || m?.displayName || '').trim()).filter(Boolean);
-        return { mediaNames, mediaCount: list.length };
+        let mediaBytes = 0;
+        for (const m of list) {
+          const inlineBytes = m?.payload?.case === 'inlineData'
+            ? (m.payload.value?.byteLength ?? m.payload.value?.length ?? 0)
+            : 0;
+          const thumbBytes = m?.thumbnail?.byteLength ?? m?.thumbnail?.length ?? 0;
+          mediaBytes += (Number(inlineBytes) || 0) + (Number(thumbBytes) || 0);
+        }
+        return { mediaNames, mediaCount: list.length, mediaBytes };
       }
     } catch {}
 
     const tray = ctx.card.querySelector('.border-b');
-    if (!tray) return { mediaNames: [], mediaCount: 0 };
+    if (!tray) return { mediaNames: [], mediaCount: 0, mediaBytes: 0 };
     const chips = Array.from(tray.children).filter(el => el.getAttribute('role') !== 'status');
     const names = chips.map(el => (el.getAttribute('title') || el.textContent || '').trim()).filter(Boolean);
-    return { mediaNames: names, mediaCount: chips.length };
+    return { mediaNames: names, mediaCount: chips.length, mediaBytes: 0 };
   }
 
   // ---- Invalid Media alert & Upload Limit modal discovery / auto-dismiss ----
@@ -1573,6 +1965,7 @@
     return {
       mediaNames: media.mediaNames,
       mediaCount: media.mediaCount,
+      mediaBytes: media.mediaBytes,
       mentionPaths: ed.mentionPaths,
       mentionTexts: ed.mentionTexts,
       plainText: ed.plainText,
@@ -1960,7 +2353,9 @@
     source = 'drop',
     pastedPlainText = '',
     expectClipboardLookup = false,
+    nativeFileHint = null,
   } = {}) {
+    const initialAsyncCount = initialItems.filter(i => !i.isDirectory && isAsyncMediaCandidate(i)).length;
     const tx = {
       ctx,
       source,
@@ -1980,10 +2375,20 @@
       shouldStripPastedPlainText: source === 'paste' && doesPlainTextMatchFilenames(pastedPlainText, initialItems),
       strippedPastedPlainText: false,
       clipboardPending: Boolean(expectClipboardLookup),
+      nativeFileHint,
+      nativeHandledItem: null,
+      supplementPendingPaths: new Set(),
+      supplementedAtByPath: new Map(),
+      supplementFailedPaths: new Set(),
+      supplementBaselineErrors: new Set(),
+      skippedReasons: new Map(),
       beforeSnap,
       startedAt: Date.now(),
       resolvedAt: expectClipboardLookup ? 0 : Date.now(),
       lastInsertAt: 0,
+      lastObservedMediaCount: Number(beforeSnap?.mediaCount) || 0,
+      lastMediaProgressAt: 0,
+      asyncSettleMs: computeAsyncSettleTimeoutMs(initialAsyncCount),
       zippingSeen: false,
       zippingEndedAt: 0,
       timers: new Set(),
@@ -2019,8 +2424,22 @@
       const id = setTimeout(() => {
         tx.timers.delete(id);
         evaluate(isFinal);
-      }, delayMs);
+      }, Math.max(0, Number(delayMs) || 0));
       tx.timers.add(id);
+    }
+
+    function scheduleCheckPoints(finalWaitMs = ASYNC_SETTLE_MS) {
+      const targetFinal = Math.max(ASYNC_SETTLE_MS, Number(finalWaitMs) || ASYNC_SETTLE_MS);
+      const points = CHECK_POINTS_MS.filter(ms => ms < targetFinal);
+      let cursor = points.length ? points[points.length - 1] : 0;
+      while (cursor + 800 < targetFinal) {
+        cursor += 800;
+        points.push(cursor);
+      }
+      for (const ms of points) {
+        schedule(ms, false);
+      }
+      schedule(targetFinal, true);
     }
 
     function hasNewInvalidMediaError(afterErrors) {
@@ -2036,9 +2455,19 @@
 
     function refreshFallbackNotice(afterErrors = []) {
       if (!tx.insertedItems.length) return;
-      const reasons = tx.dismissedErrors.length
-        ? tx.dismissedErrors
-        : afterErrors.filter(err => !isBlockingAttachmentErrorMessage(err));
+      const reasons = [];
+      for (const err of tx.dismissedErrors) {
+        if (err && !reasons.includes(err)) reasons.push(err);
+      }
+      for (const item of tx.insertedItems) {
+        const skipped = tx.skippedReasons.get(item.absPath);
+        if (skipped && !reasons.includes(skipped)) reasons.push(skipped);
+      }
+      if (!reasons.length) {
+        for (const err of afterErrors) {
+          if (!isBlockingAttachmentErrorMessage(err) && !reasons.includes(err)) reasons.push(err);
+        }
+      }
       const summary = buildFallbackNoticeSummary(tx.insertedItems, reasons, tx.source);
       if (summary) {
         notice.show(summary.title, summary.detail, NOTICE_DURATION_MS);
@@ -2091,6 +2520,102 @@
       return combined;
     }
 
+    function runPasteSupplement(candidates) {
+      if (!candidates.length || tx.finished || removed) return;
+      for (const item of candidates) {
+        tx.supplementPendingPaths.add(item.absPath);
+      }
+
+      void Promise.all(candidates.map(item =>
+        requestClipboardFileDataFromDaemon(item.absPath).then(payload => ({ item, payload })),
+      )).then(results => {
+        for (const item of candidates) {
+          tx.supplementPendingPaths.delete(item.absPath);
+        }
+        if (tx.finished || removed || !tx.ctx.card.isConnected || !tx.ctx.editable.isConnected) return;
+
+        const latestSnap = captureSnapshot(tx.ctx, tx.allItems);
+        const { accepted: latestAccepted, blockingErrorActive } = diffAcceptedItems(
+          tx.allItems,
+          tx.beforeSnap,
+          latestSnap,
+          { source: tx.source },
+        );
+        for (const p of latestAccepted) {
+          if (!tx.insertedPaths.has(p)) tx.acceptedPaths.add(p);
+        }
+
+        // If native Antigravity itself already accepted >= 2 attachments from paste,
+        // skip supplementing to avoid duplicating native multi-file paste behavior.
+        const nativeAlreadyMultiAccepted = tx.supplementedAtByPath.size === 0
+          && (latestSnap.mediaCount - tx.beforeSnap.mediaCount) >= 2;
+        if (blockingErrorActive || nativeAlreadyMultiAccepted) {
+          evaluate(false);
+          return;
+        }
+
+        let usedSlots = latestSnap.mediaCount;
+        if (
+          tx.nativeHandledItem
+          && !tx.acceptedPaths.has(tx.nativeHandledItem.absPath)
+          && !tx.insertedPaths.has(tx.nativeHandledItem.absPath)
+          && !predictLikelyRejected(tx.nativeHandledItem, {
+            beforeMediaCount: usedSlots,
+            afterErrors: latestSnap.errors,
+            source: 'paste',
+          })
+          && isNativePasteSupplementCandidate(tx.nativeHandledItem)
+        ) {
+          usedSlots += 1;
+        }
+
+        const filesToFeed = [];
+        const itemsToFeed = [];
+        for (const { item, payload } of results) {
+          if (tx.acceptedPaths.has(item.absPath) || tx.insertedPaths.has(item.absPath)) continue;
+          if (usedSlots >= PASTE_SUPPLEMENT_LIMITS.MAX_ATTACHMENTS) {
+            tx.skippedReasons.set(item.absPath, 'Maximum number of attachments reached');
+            continue;
+          }
+          const nativeFile = payload ? buildNativeFileFromDaemonPayload(payload) : null;
+          if (!nativeFile) {
+            tx.supplementFailedPaths.add(item.absPath);
+            continue;
+          }
+          filesToFeed.push(nativeFile);
+          itemsToFeed.push(item);
+          usedSlots += 1;
+        }
+
+        if (filesToFeed.length > 0) {
+          tx.supplementBaselineErrors = new Set(latestSnap.errors || []);
+          const delivered = feedFilesToNativeComposer(tx.ctx, filesToFeed);
+          if (delivered) {
+            const submittedAt = Date.now();
+            for (const item of itemsToFeed) {
+              tx.supplementedAtByPath.set(item.absPath, submittedAt);
+            }
+            totalSupplemented += itemsToFeed.length;
+            lastSupplementedPaths = itemsToFeed.map(i => i.absPath);
+            restoreComposerFocusSoftly(tx.ctx);
+            const supplementedAsyncCount = itemsToFeed.filter(isAsyncMediaCandidate).length;
+            const totalAsyncCount = Math.max(
+              supplementedAsyncCount,
+              tx.allItems.filter(i => !i.isDirectory && isAsyncMediaCandidate(i)).length,
+            );
+            tx.asyncSettleMs = computeAsyncSettleTimeoutMs(totalAsyncCount);
+            scheduleCheckPoints(tx.asyncSettleMs);
+          } else {
+            for (const item of itemsToFeed) {
+              tx.supplementFailedPaths.add(item.absPath);
+            }
+          }
+        }
+
+        evaluate(false);
+      });
+    }
+
     function evaluate(isFinal = false) {
       if (tx.finished || removed) return;
       if (!tx.ctx.card.isConnected || !tx.ctx.editable.isConnected) {
@@ -2112,6 +2637,11 @@
       const elapsed = now - tx.startedAt;
       const sinceResolved = tx.resolvedAt ? (now - tx.resolvedAt) : elapsed;
       const afterSnap = captureSnapshot(tx.ctx, tx.allItems);
+
+      if (afterSnap.mediaCount > tx.lastObservedMediaCount) {
+        tx.lastObservedMediaCount = afterSnap.mediaCount;
+        tx.lastMediaProgressAt = now;
+      }
 
       if (tx.source === 'drop' && afterSnap.isZipping) {
         tx.zippingSeen = true;
@@ -2150,13 +2680,15 @@
         !tx.insertedPaths.has(item.absPath)
         && (!tx.acceptedPaths.has(item.absPath) || (blockingActive && unresolvedSet.has(item.absPath))));
 
-      // If all pasted files were natively accepted (rare multi-item or filename-paste edge case),
-      // clean up stray Finder filename plain-text if native inserted it alongside the attachment.
       if (tx.pendingItems.length === 0 && tx.insertedPaths.size === 0) {
         maybeStripPastedPlainText();
       }
 
       if (tx.pendingItems.length === 0) {
+        if (tx.supplementPendingPaths.size > 0) {
+          if (isFinal) schedule(250, true);
+          return;
+        }
         if (tx.insertedPaths.size > 0 && !blockingActive) {
           const dismissed = dismissAllNonBlockingNativePrompts();
           if (dismissed.length > 0) {
@@ -2168,7 +2700,7 @@
         const addedMedia = afterSnap.mediaCount > tx.beforeSnap.mediaCount;
         const hadAsyncMedia = tx.allItems.some(i => !i.isDirectory && isAsyncMediaCandidate(i));
         const minTailMs = hadAsyncMedia
-          ? ASYNC_SETTLE_MS
+          ? tx.asyncSettleMs
           : (addedMedia ? 320 : (tx.lastInsertAt ? Math.max(0, POST_INSERT_ALERT_TAIL_MS - (now - tx.lastInsertAt)) : 0));
         if (isFinal || (elapsed >= minTailMs && (!tx.lastInsertAt || now - tx.lastInsertAt >= POST_INSERT_ALERT_TAIL_MS))) {
           cleanup();
@@ -2180,11 +2712,44 @@
       const anyError = afterSnap.errors.length > 0;
       const nonBlockingErrors = afterSnap.errors.filter(err => !isBlockingAttachmentErrorMessage(err));
       const toInsert = [];
+      let needsMoreWaitMs = 0;
 
       for (const item of tx.pendingItems) {
+        if (tx.supplementPendingPaths.has(item.absPath)) {
+          needsMoreWaitMs = Math.max(needsMoreWaitMs, 250);
+          continue;
+        }
+
         if (tx.source === 'drop' && item.isDirectory && afterSnap.isZipping && elapsed < ZIP_MAX_WAIT_MS) {
           continue;
         }
+
+        const skippedReason = tx.skippedReasons.get(item.absPath) || '';
+        if (skippedReason) {
+          const slotsAlreadyFull = tx.beforeSnap.mediaCount >= PASTE_SUPPLEMENT_LIMITS.MAX_ATTACHMENTS;
+          if (tx.supplementPendingPaths.size === 0 && (slotsAlreadyFull || sinceResolved >= FAST_REJECT_MIN_MS || isFinal)) {
+            toInsert.push(item);
+          } else {
+            needsMoreWaitMs = Math.max(needsMoreWaitMs, FAST_REJECT_MIN_MS);
+          }
+          continue;
+        }
+
+        if (tx.supplementFailedPaths.has(item.absPath)) {
+          if (sinceResolved >= FAST_REJECT_MIN_MS || isFinal) {
+            toInsert.push(item);
+          } else {
+            needsMoreWaitMs = Math.max(needsMoreWaitMs, FAST_REJECT_MIN_MS);
+          }
+          continue;
+        }
+
+        const supplementedAt = tx.supplementedAtByPath.get(item.absPath) || 0;
+        const itemStartAt = supplementedAt || tx.resolvedAt || tx.startedAt;
+        const itemElapsed = now - itemStartAt;
+        const itemNewError = supplementedAt
+          ? afterSnap.errors.some(err => !tx.supplementBaselineErrors.has(err))
+          : newError;
 
         const likelyRejected = predictLikelyRejected(item, {
           beforeMediaCount: tx.beforeSnap.mediaCount,
@@ -2194,20 +2759,38 @@
         const asyncCandidate = isAsyncMediaCandidate(item);
         const exactErrorMatch = nonBlockingErrors.some(err => matchesExpectedRejectionError(item, err));
 
-        const readyImmediate = exactErrorMatch
-          || (tx.source === 'paste' && likelyRejected && sinceResolved >= 0)
-          || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected)
-          || (blockingActive && unresolvedSet.has(item.absPath))
-          || (elapsed >= FAST_REJECT_MIN_MS && newError && !asyncCandidate)
-          || (elapsed >= FAST_REJECT_MIN_MS && anyError && likelyRejected);
+        let effectiveAsyncWait = tx.asyncSettleMs;
+        if (asyncCandidate && tx.lastMediaProgressAt > itemStartAt) {
+          effectiveAsyncWait = Math.min(
+            ASYNC_MAX_WAIT_MS,
+            Math.max(effectiveAsyncWait, (tx.lastMediaProgressAt - itemStartAt) + ASYNC_PROGRESS_GRACE_MS),
+          );
+        }
 
-        const readyNonAsync = !asyncCandidate && !item.isDirectory && elapsed >= NON_ASYNC_SETTLE_MS;
+        const readyImmediate = exactErrorMatch
+          || (tx.source === 'paste' && !supplementedAt && likelyRejected && sinceResolved >= 0)
+          || (itemElapsed >= FAST_REJECT_MIN_MS && likelyRejected)
+          || (blockingActive && unresolvedSet.has(item.absPath))
+          || (itemElapsed >= FAST_REJECT_MIN_MS && itemNewError && !asyncCandidate)
+          || (itemElapsed >= FAST_REJECT_MIN_MS && anyError && likelyRejected);
+
+        const readyNonAsync = !asyncCandidate && !item.isDirectory && itemElapsed >= NON_ASYNC_SETTLE_MS;
         const readyDirAfterZip = item.isDirectory
           && (tx.source === 'paste'
             || (!tx.zippingSeen
               ? (elapsed >= NON_ASYNC_SETTLE_MS || (elapsed >= FAST_REJECT_MIN_MS && likelyRejected))
               : (tx.zippingEndedAt > 0 && now - tx.zippingEndedAt >= ZIP_AFTER_END_MS)));
-        const readyFinal = isFinal && (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS);
+
+        let readyFinal = false;
+        if (isFinal && (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS)) {
+          if (asyncCandidate && itemElapsed < effectiveAsyncWait) {
+            needsMoreWaitMs = Math.max(needsMoreWaitMs, effectiveAsyncWait - itemElapsed);
+          } else if (!asyncCandidate && !item.isDirectory && supplementedAt && itemElapsed < NON_ASYNC_SETTLE_MS) {
+            needsMoreWaitMs = Math.max(needsMoreWaitMs, NON_ASYNC_SETTLE_MS - itemElapsed);
+          } else {
+            readyFinal = true;
+          }
+        }
 
         if (readyImmediate || readyNonAsync || readyDirAfterZip || readyFinal) {
           toInsert.push(item);
@@ -2239,15 +2822,19 @@
         tx.pendingItems = tx.pendingItems.filter(i => !tx.insertedPaths.has(i.absPath));
       }
 
-      if (tx.pendingItems.length === 0) {
+      if (tx.pendingItems.length === 0 && tx.supplementPendingPaths.size === 0) {
         const needsAsyncTail = tx.allItems.some(isAsyncMediaCandidate);
-        if (isFinal) {
+        if (isFinal && needsMoreWaitMs === 0) {
           cleanup();
         } else if (!needsAsyncTail) {
           schedule(POST_INSERT_ALERT_TAIL_MS, true);
         }
-      } else if (isFinal && (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS)) {
-        cleanup();
+      } else if (isFinal) {
+        if (needsMoreWaitMs > 0) {
+          schedule(needsMoreWaitMs + 25, true);
+        } else if (!afterSnap.isZipping || elapsed >= ZIP_MAX_WAIT_MS) {
+          cleanup();
+        }
       }
     }
 
@@ -2335,15 +2922,35 @@
           cleanup();
           return;
         }
-        CHECK_POINTS_MS.forEach((ms, idx) => {
-          schedule(ms, idx === CHECK_POINTS_MS.length - 1);
+
+        const asyncCount = merged.filter(i => !i.isDirectory && isAsyncMediaCandidate(i)).length;
+        tx.asyncSettleMs = computeAsyncSettleTimeoutMs(asyncCount);
+        maybeStripPastedPlainText();
+
+        tx.nativeHandledItem = matchNativePastedItem(merged, tx.nativeFileHint);
+        const snapNow = captureSnapshot(tx.ctx, merged);
+        const { accepted: acceptedNow } = diffAcceptedItems(merged, tx.beforeSnap, snapNow, { source: tx.source });
+        for (const p of acceptedNow) {
+          if (!tx.insertedPaths.has(p)) tx.acceptedPaths.add(p);
+        }
+
+        const { candidates, skippedReasons } = selectPasteSupplementItems(merged, {
+          nativeHandledItem: tx.nativeHandledItem,
+          acceptedPaths: tx.acceptedPaths,
+          beforeMediaCount: tx.beforeSnap.mediaCount,
+          beforeMediaBytes: tx.beforeSnap.mediaBytes || 0,
         });
+        tx.skippedReasons = skippedReasons;
+
+        if (candidates.length > 0 && hasClipboardBinding()) {
+          runPasteSupplement(candidates);
+        }
+
+        scheduleCheckPoints(tx.asyncSettleMs);
         evaluate(false);
       });
     } else {
-      CHECK_POINTS_MS.forEach((ms, idx) => {
-        schedule(ms, idx === CHECK_POINTS_MS.length - 1);
-      });
+      scheduleCheckPoints(tx.asyncSettleMs);
     }
 
     return tx;
@@ -2378,6 +2985,7 @@
 
   function onDropCapture(event) {
     if (removed || !state.supported) return;
+    if (syntheticDropEvents.has(event)) return;
     if (!hasLocalPathApi()) return;
     const dt = event.dataTransfer;
     if (!dt) return;
@@ -2411,6 +3019,7 @@
     }
 
     const syncItems = extractLocalItemsFromDataTransfer(dt);
+    const nativeFileHint = extractPrimaryNativePasteFileHint(dt);
     const hasFileKind = Array.from(dt.items || []).some(i => i.kind === 'file') || (dt.files?.length || 0) > 0;
     const plainText = safeGetData(dt, 'text/plain');
     const htmlText = safeGetData(dt, 'text/html');
@@ -2429,6 +3038,7 @@
       source: 'paste',
       pastedPlainText: plainText,
       expectClipboardLookup: shouldQueryDaemon,
+      nativeFileHint,
     });
   }
 
@@ -2440,19 +3050,24 @@
   window[KEY] = {
     version: VERSION,
     inspect() {
+      const visibleCards = getVisibleComposerCards();
+      const hasNativeFileInput = visibleCards.some(entry => Boolean(findComposerFileInput(buildComposerContext(entry))));
       return {
         version: VERSION,
         supported: Boolean(state.supported),
         hasLocalPathApi: hasLocalPathApi(),
         hasClipboardBinding: hasClipboardBinding(),
+        hasNativeFileInput,
         composerCards: document.querySelectorAll('.surface-composer-card').length,
         activeTransactions: activeTransactions.size,
         totalDropsObserved,
         totalPastesObserved,
         totalInserted,
+        totalSupplemented,
         totalDismissedAlerts,
         totalDismissedModals,
         lastInsertedPaths: lastInsertedPaths.slice(),
+        lastSupplementedPaths: lastSupplementedPaths.slice(),
         lastNotice: lastNotice ? { ...lastNotice } : null,
       };
     },

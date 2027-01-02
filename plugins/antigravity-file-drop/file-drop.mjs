@@ -14,6 +14,14 @@ export const SIZE_LIMITS = {
   GENERAL_BYTES: 20 * 1024 * 1024,
 };
 
+export const PASTE_SUPPLEMENT_LIMITS = {
+  MAX_ATTACHMENTS: 5,
+  TOTAL_MEDIA_BUDGET_BYTES: Math.floor(19.5 * 1024 * 1024),
+  MAX_SINGLE_READ_BYTES: 20 * 1024 * 1024,
+  MAX_BATCH_RAW_BYTES: 36 * 1024 * 1024,
+  GRANT_TTL_MS: 15000,
+};
+
 const INLINE_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -450,6 +458,7 @@ export function translateInvalidMediaReason(rawMessage = '') {
   const uploadLimitMatch = msg.match(/this file exceeds the (\d+(?:\.\d+)?)\s*mb upload limit/i);
   if (uploadLimitMatch) return `超出原生 ${uploadLimitMatch[1]}MB 附件限制`;
   if (/maximum number of attachments|too many files to upload/i.test(msg)) return '已达原生附件数量上限';
+  if (/skipped to keep combined attachments within 20mb/i.test(msg)) return '为避免超出原生 20MB 总大小限制';
   if (/folder is nested too deeply/i.test(msg)) return '文件夹嵌套层级超出原生限制';
   if (/folder exceeds file count limit/i.test(msg)) return '文件夹文件数超出原生限制';
   if (/folder exceeds size limit/i.test(msg)) return '文件夹体积超出原生限制';
@@ -705,6 +714,218 @@ export function diffAcceptedItems(droppedItems = [], beforeSnap = {}, afterSnap 
   }
 
   return { accepted, unresolved, blockingErrorActive };
+}
+
+export function computeAsyncSettleTimeoutMs(asyncCount = 1) {
+  const count = Math.max(1, Number(asyncCount) || 1);
+  return Math.min(5000, 1800 + (count - 1) * 700);
+}
+
+export function isNativePasteSupplementCandidate(item) {
+  if (!item || item.isDirectory) return false;
+  const size = Number(item.size) || 0;
+  if (size <= 0) return false;
+
+  const mime = getBaseMime(item.type) || guessMimeFromExtension(item.name);
+  const ext = getExtension(item.name);
+
+  if (INLINE_IMAGE_MIMES.has(mime)) return size <= PASTE_SUPPLEMENT_LIMITS.MAX_SINGLE_READ_BYTES;
+  if (mime === 'application/pdf' || ext === 'pdf') return size <= SIZE_LIMITS.PDF_BYTES;
+  if (DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTS.has(ext)) return size <= SIZE_LIMITS.DOCUMENT_BYTES;
+  if (AUDIO_MIMES.has(mime) || AUDIO_EXTS.has(ext)) return size <= SIZE_LIMITS.AUDIO_BYTES;
+  if (mime === 'video/mp4' || mime === 'video/webm' || ext === 'mp4' || ext === 'webm') return size <= SIZE_LIMITS.GENERAL_BYTES;
+  if (ZIP_MIMES.has(mime) || ext === 'zip') return size <= SIZE_LIMITS.ZIP_BYTES;
+  if (TEXT_MIMES.has(mime) || TEXT_EXTS.has(ext)) return size <= SIZE_LIMITS.TEXT_BYTES;
+  return false;
+}
+
+export function estimateNativeAttachmentBytes(item) {
+  if (!item || item.isDirectory) return 0;
+  const size = Math.max(0, Number(item.size) || 0);
+  const mime = getBaseMime(item.type) || guessMimeFromExtension(item.name);
+  if (INLINE_IMAGE_MIMES.has(mime) && mime !== 'image/svg+xml') {
+    return Math.min(size, 1024 * 1024) + 10 * 1024;
+  }
+  return size;
+}
+
+export function matchNativePastedItem(allItems = [], nativeHint = null) {
+  if (!nativeHint || !Array.isArray(allItems) || allItems.length === 0) return null;
+  const hintPath = normalizeAbsolutePath(nativeHint.absPath || '');
+  if (hintPath) {
+    const exact = allItems.find(item => !item.isDirectory && normalizeAbsolutePath(item.absPath) === hintPath);
+    if (exact) return exact;
+  }
+  const hintName = String(nativeHint.name || '').trim().toLowerCase();
+  const hintSize = Number(nativeHint.size) || 0;
+  if (!hintName) return null;
+
+  if (hintSize > 0) {
+    const byNameAndSize = allItems.find(item =>
+      !item.isDirectory
+      && String(item.name || '').trim().toLowerCase() === hintName
+      && Number(item.size) === hintSize);
+    if (byNameAndSize) return byNameAndSize;
+  }
+  return allItems.find(item =>
+    !item.isDirectory && String(item.name || '').trim().toLowerCase() === hintName) || null;
+}
+
+export function selectPasteSupplementItems(allItems = [], {
+  nativeHandledItem = null,
+  acceptedPaths = new Set(),
+  beforeMediaCount = 0,
+  beforeMediaBytes = 0,
+  maxAttachments = PASTE_SUPPLEMENT_LIMITS.MAX_ATTACHMENTS,
+  maxTotalBytes = PASTE_SUPPLEMENT_LIMITS.TOTAL_MEDIA_BUDGET_BYTES,
+  maxRawReadBytes = PASTE_SUPPLEMENT_LIMITS.MAX_BATCH_RAW_BYTES,
+} = {}) {
+  const skippedReasons = new Map();
+  if (!Array.isArray(allItems) || allItems.length <= 1) {
+    return { candidates: [], skippedReasons };
+  }
+
+  const acceptedSet = acceptedPaths instanceof Set ? acceptedPaths : new Set(acceptedPaths || []);
+  const nativePath = nativeHandledItem?.absPath ? normalizeAbsolutePath(nativeHandledItem.absPath) : '';
+
+  let usedSlots = Math.max(0, Number(beforeMediaCount) || 0);
+  let projectedBytes = Math.max(0, Number(beforeMediaBytes) || 0);
+
+  for (const item of allItems) {
+    if (acceptedSet.has(item.absPath)) {
+      usedSlots += 1;
+      projectedBytes += estimateNativeAttachmentBytes(item);
+    }
+  }
+
+  if (nativeHandledItem && !acceptedSet.has(nativeHandledItem.absPath)) {
+    const nativeWillLikelyFail = predictLikelyRejected(nativeHandledItem, {
+      beforeMediaCount: usedSlots,
+      maxAttachments,
+      source: 'paste',
+    });
+    if (!nativeWillLikelyFail && isNativePasteSupplementCandidate(nativeHandledItem)) {
+      usedSlots += 1;
+      projectedBytes += estimateNativeAttachmentBytes(nativeHandledItem);
+    }
+  }
+
+  const candidates = [];
+  let rawBytes = 0;
+
+  for (const item of allItems) {
+    if (!item || item.isDirectory) continue;
+    const norm = normalizeAbsolutePath(item.absPath);
+    if (!norm || acceptedSet.has(item.absPath) || (nativePath && norm === nativePath)) continue;
+    if (!isNativePasteSupplementCandidate(item)) continue;
+
+    if (usedSlots >= maxAttachments) {
+      skippedReasons.set(item.absPath, 'Maximum number of attachments reached');
+      continue;
+    }
+
+    const estBytes = estimateNativeAttachmentBytes(item);
+    if (projectedBytes + estBytes > maxTotalBytes) {
+      skippedReasons.set(item.absPath, 'Skipped to keep combined attachments within 20MB limit');
+      continue;
+    }
+
+    const size = Math.max(0, Number(item.size) || 0);
+    if (rawBytes + size > maxRawReadBytes) {
+      continue;
+    }
+
+    candidates.push(item);
+    usedSlots += 1;
+    projectedBytes += estBytes;
+    rawBytes += size;
+  }
+
+  return { candidates, skippedReasons };
+}
+
+export function registerClipboardFileGrants(grantsMap, items = [], {
+  now = Date.now(),
+  ttlMs = PASTE_SUPPLEMENT_LIMITS.GRANT_TTL_MS,
+  maxEntries = 200,
+} = {}) {
+  if (!(grantsMap instanceof Map)) return 0;
+  for (const [key, entry] of grantsMap.entries()) {
+    if (!entry || now > entry.expiresAt) grantsMap.delete(key);
+  }
+  let added = 0;
+  for (const item of items) {
+    if (!isNativePasteSupplementCandidate(item)) continue;
+    const norm = normalizeAbsolutePath(item.absPath);
+    if (!norm || !norm.startsWith('/') || norm.startsWith('/google/src/')) continue;
+    grantsMap.set(norm, {
+      absPath: norm,
+      name: item.name || path.basename(norm),
+      type: getBaseMime(item.type) || guessMimeFromExtension(item.name || norm),
+      size: Number(item.size) || 0,
+      expiresAt: now + ttlMs,
+    });
+    added += 1;
+  }
+  while (grantsMap.size > maxEntries) {
+    const oldestKey = grantsMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    grantsMap.delete(oldestKey);
+  }
+  return added;
+}
+
+export async function readGrantedClipboardFile(rawPath, grantsMap, {
+  now = Date.now(),
+  lstatFn = fs.lstatSync,
+  statFn = fs.statSync,
+  readFileFn = fs.promises.readFile,
+  maxBytes = PASTE_SUPPLEMENT_LIMITS.MAX_SINGLE_READ_BYTES,
+} = {}) {
+  if (!(grantsMap instanceof Map)) {
+    throw new Error('未找到有效的剪贴板文件授权。');
+  }
+  const normalized = normalizeAbsolutePath(rawPath);
+  if (!normalized || !normalized.startsWith('/') || normalized.startsWith('/google/src/')) {
+    throw new Error('不允许读取该路径。');
+  }
+  const grant = grantsMap.get(normalized);
+  grantsMap.delete(normalized);
+  if (!grant || now > grant.expiresAt) {
+    throw new Error('剪贴板文件读取授权不存在或已过期。');
+  }
+
+  const resolved = path.resolve(normalized);
+  if (!resolved.startsWith('/') || resolved.startsWith('/google/src/')) {
+    throw new Error('不允许读取该路径。');
+  }
+
+  let stat = lstatFn(resolved);
+  if (stat.isSymbolicLink()) {
+    stat = statFn(resolved);
+  }
+  if (!stat.isFile() || stat.isDirectory()) {
+    throw new Error('目标不是普通文件。');
+  }
+  const statSize = Number(stat.size) || 0;
+  if (statSize <= 0 || statSize > maxBytes) {
+    throw new Error('文件大小超出允许的粘贴补送上限。');
+  }
+
+  const buffer = await readFileFn(resolved);
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (bytes.length <= 0 || bytes.length > maxBytes) {
+    throw new Error('读取的文件字节超出允许上限。');
+  }
+
+  const name = grant.name || path.basename(resolved);
+  return {
+    absPath: resolved,
+    name,
+    type: grant.type || guessMimeFromExtension(name) || 'application/octet-stream',
+    size: bytes.length,
+    base64: bytes.toString('base64'),
+  };
 }
 
 export function parseClipboardPathsOutput(stdout = '') {

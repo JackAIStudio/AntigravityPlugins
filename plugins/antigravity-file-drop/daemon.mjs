@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverHubs, installedVersion, isSupported, isValidUuid, readClipboardLocalFiles } from './file-drop.mjs';
+import {
+  discoverHubs,
+  installedVersion,
+  isSupported,
+  isValidUuid,
+  readClipboardLocalFiles,
+  readGrantedClipboardFile,
+  registerClipboardFileGrants,
+} from './file-drop.mjs';
 
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = path.join(os.homedir(), '.gemini/antigravity');
@@ -17,11 +25,21 @@ let stopped = false;
 
 async function attach(target, hub) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
-  const session = { ws, hub, origin: new URL(target.url).origin, seq: 0, pending: new Map(), contexts: new Set(), busy: false, scriptId: null };
-  session.send = (method, params = {}) => new Promise((resolve, reject) => {
+  const session = {
+    ws,
+    hub,
+    origin: new URL(target.url).origin,
+    seq: 0,
+    pending: new Map(),
+    contexts: new Set(),
+    clipboardFileGrants: new Map(),
+    busy: false,
+    scriptId: null,
+  };
+  session.send = (method, params = {}, timeoutMs = 4000) => new Promise((resolve, reject) => {
     if (ws.readyState !== WebSocket.OPEN) return reject(new Error('Disconnected'));
     const id = ++session.seq;
-    const timer = setTimeout(() => { session.pending.delete(id); reject(new Error('CDP timeout')); }, 4000);
+    const timer = setTimeout(() => { session.pending.delete(id); reject(new Error('CDP timeout')); }, timeoutMs);
     session.pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify({ id, method, params }));
   });
@@ -74,6 +92,7 @@ async function attach(target, hub) {
 
 async function handleRequest(session, requestId, contextId) {
   let result;
+  let sendTimeoutMs = 4000;
   try {
     const version = installedVersion();
     if (!isSupported(version)) throw new Error(`当前 Antigravity 版本（${version || '未知'}）低于 2.32.0，暂不支持。`);
@@ -84,22 +103,29 @@ async function handleRequest(session, requestId, contextId) {
     });
     const request = read.result?.value;
     if (!request || request.requestId !== requestId) return;
-    if (request.action !== 'readClipboardFiles') {
+    if (request.action === 'readClipboardFiles') {
+      const items = await readClipboardLocalFiles();
+      registerClipboardFileGrants(session.clipboardFileGrants, items);
+      result = { ok: true, items };
+      if (items.length > 0) {
+        log(`Resolved ${items.length} clipboard local item(s) for paste fallback`);
+      }
+    } else if (request.action === 'readClipboardFileData') {
+      sendTimeoutMs = 10000;
+      const file = await readGrantedClipboardFile(request.path, session.clipboardFileGrants);
+      result = { ok: true, file };
+      log(`Supplied clipboard file bytes for native paste attachment: ${file.name} (${file.size} bytes)`);
+    } else {
       throw new Error('不支持的剪贴板请求类型。');
     }
-    const items = await readClipboardLocalFiles();
-    result = { ok: true, items };
-    if (items.length > 0) {
-      log(`Resolved ${items.length} clipboard local item(s) for paste fallback`);
-    }
   } catch (error) {
-    result = { ok: false, items: [], error: error?.message || '读取剪贴板本地文件失败。' };
+    result = { ok: false, items: [], file: null, error: error?.message || '读取剪贴板本地文件失败。' };
     log(`Clipboard file lookup failed: ${result.error}`);
   }
   await session.send('Runtime.evaluate', {
     expression: `${CLIENT}?.complete(${JSON.stringify(requestId)},${JSON.stringify(result)})`,
     contextId,
-  }).catch(() => {});
+  }, sendTimeoutMs).catch(() => {});
 }
 
 async function sync(session, version) {
@@ -175,6 +201,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity File Drop 1.2.0 started; local only');
+log('Antigravity File Drop 1.3.0 started; local only');
 const timer = setInterval(tick, 2000);
 await tick();
