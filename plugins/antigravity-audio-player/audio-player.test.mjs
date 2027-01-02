@@ -1084,3 +1084,44 @@ test('closing an audio tab does not unexpectedly auto-play the underlying audio 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('client.js mounts on 2.42+ General Settings without #agent-permissions and skips dedicated Permissions screen', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ap-242-'));
+  const store = new AudioPlayerStore(path.join(tmpDir, 'config.json'));
+  const dom = createFakeDom();
+  const { doc } = dom;
+
+  const modal = doc.createElement('div');
+  modal.setAttribute('aria-label', 'Settings');
+  const heading = doc.createElement('h1');
+  heading.textContent = 'General';
+  const space = doc.createElement('div');
+  space.className = 'space-y-6';
+  const nativeSec = doc.createElement('div');
+  nativeSec.className = 'space-y-2';
+  const nativeCard = doc.createElement('div');
+  nativeCard.className = 'agy-card';
+  nativeSec.append(nativeCard);
+  space.append(nativeSec);
+  modal.append(heading, space);
+  doc.body.append(modal);
+
+  const { api } = mountClient(dom, store);
+  try {
+    await wait(20);
+    assert.equal(api.inspect().settingsMounted, true);
+    assert.ok(space.querySelector('[data-ag-audio-player-settings]'));
+
+    heading.textContent = 'Permissions';
+    const perms = doc.createElement('div');
+    perms.id = 'agent-permissions';
+    space.append(perms);
+    dom.triggerScan();
+    await wait(60);
+    assert.equal(api.inspect().settingsMounted, false);
+    assert.equal(doc.querySelector('[data-ag-audio-player-settings]'), null);
+  } finally {
+    api.remove();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

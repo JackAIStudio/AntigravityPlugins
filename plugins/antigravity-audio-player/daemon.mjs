@@ -218,6 +218,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity Audio Player 1.0.0 started; local only');
+log('Antigravity Audio Player 1.0.1 started; local only');
 const timer = setInterval(tick, 1500);
 await tick();

@@ -8,7 +8,7 @@
 
 ## 环境要求与快速开始
 
-- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.39.0`，各插件适配版本见下表）
+- **平台**：macOS（已验证 Antigravity App `2.32.0` – `2.43.1`，各插件适配版本见下表；前端 `client.js` 基于 Electron/Chromium，可参考相同原理移植至 Windows）
 - **运行环境**：Node.js `>= 24.0.0`（全部插件仅使用 Node.js 标准库，**无需运行 `npm install`**）
 
 ```sh
@@ -53,17 +53,16 @@ AntigravityPlugins/
         ├── tasks.test.mjs
         ├── quotas.test.mjs
         └── README.txt
-    ├── antigravity-fork/          # 独立安装的会话复制与分叉插件
-    ├── antigravity-terminal/      # 独立安装的项目外部终端与新会话侧边栏快捷入口
+    ├── antigravity-terminal/      # 独立安装的项目外部终端快捷入口（自动执行 git status）
     ├── antigravity-convo-order/   # 项目内会话与独立会话的手动排序
     ├── antigravity-convo-drop/    # 独立安装的会话拖拽引用、菜单一键新会话并引用、⌘/⇧多选暂存栏与全局 ⌥⇧R 多选搜索面板插件
     ├── antigravity-copy-path/     # 独立安装的项目与会话文件夹绝对路径复制插件
     ├── antigravity-bookmarks/     # 独立安装的对话轮次收藏、导航条琥珀金高亮与快速回顾跳转插件
-    ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件失败时自动插入带引号绝对路径兜底插件
+    ├── antigravity-file-drop/     # 独立安装的拖入或 Cmd+C/V 粘贴文件增强与路径兜底插件
     ├── antigravity-reveal-finder/ # 独立安装的本机文件/文件夹右键 Reveal in Finder、Open 与 Copy Path 插件
     ├── antigravity-video-sound/   # 独立安装的右侧栏与内联视频默认声音配置插件（默认有声 / 记住上次 / 默认静音）
     ├── antigravity-audio-player/  # 独立安装的右侧栏音频预览自动播放、记住音量、单曲循环与同进度 A/B 对比插件
-    ├── antigravity-media-preview/ # 独立安装的超 20MB 与原生不支持格式大媒体流式预览插件（视频 / MOV / 音频 / 大图 / PDF）
+    ├── antigravity-media-preview/ # 独立安装的超大媒体（>200MB 视频、>20MB 大图/PDF）与非原生格式（MOV/MKV/HEIC 等）流式预览插件
     ├── antigravity-cn-title/      # 独立安装的自动简体中文会话标题概括与随进度更新插件（Gemini API + macOS 钥匙串）
     └── antigravity-notification-dedup/ # 独立安装的多开窗口重复系统通知与提示音原子去重及聚焦会话防误弹插件
 ```
@@ -72,20 +71,21 @@ AntigravityPlugins/
 
 | 插件 | 作用 | 平台 | 版本 |
 | --- | --- | --- | --- |
-| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文（基于模型实测输入并支持发送中预估）、缓存命中率、Agent 会话工作时长、生成均速（含跨会话参考与短样本过渡）、账户额度与后台任务状态 | macOS，已验证 Antigravity App 2.32.2、2.33.0、2.38.0 | 1.7.1 |
-| [antigravity-fork](plugins/antigravity-fork/README.md) | 复制为新会话、从完整或已停止的回合分叉（含运行中分叉历史回合），并返回原会话 | macOS，Antigravity App 2.32.0+ | 1.0.4 |
-| [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status`，同时在 New Conversation 页面补齐右侧边栏展开按钮 | macOS，Antigravity App 2.32.0+ | 1.0.0 |
+| [antigravity-metrics](plugins/antigravity-metrics/README.md) | 在输入框底部显示上下文（基于模型实测输入并支持发送中预估）、缓存命中率、Agent 会话工作时长、生成均速（含跨会话参考与短样本过渡）、账户额度与后台任务状态 | macOS，Antigravity App 2.32.0+（已验证 2.38.0、2.43.1） | 1.7.1 |
+| [antigravity-terminal](plugins/antigravity-terminal/README.md) | 项目悬停与 `⋮` 菜单一键打开外部终端并自动执行 `git status` | macOS，Antigravity App 2.32.0+（已验证 2.43.1） | 1.1.0 |
 | [antigravity-convo-drop](plugins/antigravity-convo-drop/README.md) | 全方位增强 `@conversation` 会话引用：单/多会话打包拖拽入框（含 2.43+ New Chat 整区落点与脱轨兜底）、三点/右键菜单一键「新会话并引用」（自动继承项目）、`⌘`/`⇧` 多选暂存篮子底部栏与全局 `⌥⇧R` 多选搜索面板 | macOS，Antigravity App 2.32.0+（已验证 2.39.0、2.43.1） | 2.1.0 |
-| [antigravity-convo-order](plugins/antigravity-convo-order/README.md) | 在侧栏 `Conversations` 与 `Projects` 标题栏右侧（`+` 左边）提供独立一键排序按钮，分别切换手动排序与最近更新并支持原生级拖放与折叠区旧会话提权 | macOS，Antigravity App 2.38.0+（已验证 2.41.1） | 2.0.1 |
-| [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
-| [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
-| [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 拖入或 `Cmd+C / Cmd+V` 粘贴单/多文件与文件夹被原生拒收时，自动写入加引号本机绝对路径，并无闪烁自动收起非阻断原生 `Invalid Media` 卡片与 `Upload exceeds size limit` 超限弹窗，归还焦点并改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.42.0） | 1.2.0 |
-| [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.0 |
-| [antigravity-video-sound](plugins/antigravity-video-sound/README.md) | 为右侧栏视频预览与聊天内联带控制条视频提供可配置的声音模式（默认有声 / 记住上次静音与音量 / 默认静音），侧边栏收起或切会话自动消音暂停，支持顶栏快捷切换与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.36.0） | 1.0.1 |
-| [antigravity-audio-player](plugins/antigravity-audio-player/README.md) | 为右侧栏音频预览（原生音频与 `antigravity-media-preview` 流式大音频）提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、全局互斥与收起/切会话防漏音自动暂停，支持顶栏快捷浮层与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.38.0） | 1.0.0 |
-| [antigravity-media-preview](plugins/antigravity-media-preview/README.md) | 突破右侧栏 `File Viewer` 的 20MB 展示上限与格式白名单限制，通过本机 `127.0.0.1` HTTP Range 流式播放大视频（含达芬奇 `.mov` HEVC/PCM 秒开）、大音频、超大图（含缩放平移与 HEIC/TIFF）及大 PDF，支持按需兼容代理缓存并与 `antigravity-video-sound` 无缝联动 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
-| [antigravity-cn-title](plugins/antigravity-cn-title/README.md) | 自动将左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语）并随对话进度动态演进，支持顶栏与会话右键一键刷新、单会话防覆写锁定及 `Settings -> General` 模型/思考深度/钥匙串密钥配置 | macOS，Antigravity App 2.32.0+（已验证 2.37.0） | 1.0.0 |
-| [antigravity-notification-dedup](plugins/antigravity-notification-dedup/README.md) | 消除多开窗口时的重复系统通知与多重提示音：跨窗口按通知 ID / 会话 ID / 标题正文原子去重（严格只弹 1 次），并在任意聚焦窗口正查看该会话时自动抑制后台窗口误弹通知 | macOS，Antigravity App 2.32.0+（已验证 2.42.0） | 1.0.0 |
+| [antigravity-convo-order](plugins/antigravity-convo-order/README.md) | 在侧栏 `Conversations` 与 `Projects` 标题栏右侧（`+` 左边）提供独立一键排序按钮，分别切换手动排序与最近更新并支持原生级拖放与折叠区旧会话提权 | macOS，Antigravity App 2.38.0+（已验证 2.41.1、2.43.1） | 2.0.1 |
+| [antigravity-copy-path](plugins/antigravity-copy-path/README.md) | 在项目 `⋮` 菜单以及会话 `⋮` / 右键菜单（含置顶会话）的一级菜单与 `Copy >` 子菜单中一键复制本机文件夹绝对路径 | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.43.1） | 1.0.0 |
+| [antigravity-bookmarks](plugins/antigravity-bookmarks/README.md) | 在左侧对话轮次导航条、悬停预览卡与回复工具栏中收藏并琥珀金高亮重要轮次，附带本会话收藏清单与 `⌥⇧↑/↓` 快捷跳转 | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.43.1） | 1.0.0 |
+| [antigravity-file-drop](plugins/antigravity-file-drop/README.md) | 增强拖入与 `Cmd+C / Cmd+V` 粘贴体验：多文件粘贴自动补送原生漏收的合法图片/附件（遵守 5 项与 20MB 预算）并自适应多图拖拽等待；超限或拒收项自动写入加引号本机绝对路径，无闪烁收起非阻断 `Invalid Media` 卡片与 `Upload exceeds size limit` 弹窗并改为右下角 3 秒轻提示 | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.42.0、2.43.1） | 1.3.0 |
+| [antigravity-reveal-finder](plugins/antigravity-reveal-finder/README.md) | 为聊天链接、媒体附件、路径面包屑、右侧文件树与变更列表中的本机文件/文件夹补齐原生右键菜单（`Reveal in Finder`、`Open`、`Copy Path`） | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.43.1） | 1.0.0 |
+| [antigravity-video-sound](plugins/antigravity-video-sound/README.md) | 为右侧栏视频预览与聊天内联带控制条视频提供可配置的声音模式（默认有声 / 记住上次静音与音量 / 默认静音），侧边栏收起或切会话自动消音暂停，支持顶栏快捷切换与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.36.0、2.43.1） | 1.0.2 |
+| [antigravity-audio-player](plugins/antigravity-audio-player/README.md) | 为右侧栏音频预览（原生音频与 `antigravity-media-preview` 流式大音频）提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、全局互斥与收起/切会话防漏音自动暂停，支持顶栏快捷浮层与 `Settings -> General` 持久配置 | macOS，Antigravity App 2.32.0+（已验证 2.38.0、2.43.1） | 1.0.1 |
+| [antigravity-media-preview](plugins/antigravity-media-preview/README.md) | 突破右侧栏 `File Viewer` 的原生展示体积上限（如 >200MB 大视频、>20MB 大图/PDF）与格式白名单限制，通过本机 `127.0.0.1` HTTP Range 流式播放大视频（含达芬奇 `.mov` HEVC/PCM 秒开）、大音频、超大图（含 HEIC/TIFF）及大 PDF，支持按需兼容代理缓存并与 `antigravity-video-sound` 无缝联动 | macOS，Antigravity App 2.32.0+（已验证 2.37.0、2.43.1） | 1.0.0 |
+| [antigravity-cn-title](plugins/antigravity-cn-title/README.md) | 自动将左侧边栏默认英文会话标题概括为简体中文（保留专业英文术语）并随对话进度动态演进，支持顶栏与会话右键一键刷新、单会话防覆写锁定及 `Settings -> General` 模型/思考深度/钥匙串密钥配置 | macOS，Antigravity App 2.32.0+（已验证 2.37.0、2.43.1） | 1.0.1 |
+| [antigravity-notification-dedup](plugins/antigravity-notification-dedup/README.md) | 消除多开窗口时的重复系统通知与多重提示音：跨窗口按通知 ID / 会话 ID / 标题正文原子去重（严格只弹 1 次），并在任意聚焦窗口正查看该会话时自动抑制后台窗口误弹通知 | macOS，Antigravity App 2.32.0+（已验证 2.42.0、2.43.1） | 1.0.0 |
+
+> 已退役插件：原 `antigravity-fork`（会话复制与分叉）已由 Antigravity `2.39.0+` 原生内置对话分叉取代并移除。
 
 ## 逐个插件安装与管理命令
 
@@ -103,16 +103,7 @@ npm --prefix plugins/antigravity-metrics run status
 npm --prefix plugins/antigravity-metrics run install:local
 ```
 
-会话分叉插件单独安装与管理：
-
-```sh
-npm --prefix plugins/antigravity-fork run check
-npm --prefix plugins/antigravity-fork test
-npm --prefix plugins/antigravity-fork run install:local
-npm --prefix plugins/antigravity-fork run status
-```
-
-外部终端与新会话侧边栏插件单独安装与管理：
+外部终端插件单独安装与管理：
 
 ```sh
 npm --prefix plugins/antigravity-terminal run check
@@ -193,7 +184,7 @@ npm --prefix plugins/antigravity-audio-player run install:local
 npm --prefix plugins/antigravity-audio-player run status
 ```
 
-超 20MB 大媒体与非原生格式通用流式预览插件单独安装与管理：
+超大媒体与非原生格式通用流式预览插件单独安装与管理：
 
 ```sh
 npm --prefix plugins/antigravity-media-preview run check

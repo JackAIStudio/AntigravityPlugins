@@ -1,9 +1,9 @@
 {
   "name": "antigravity-terminal",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "在 Antigravity 桌面版中为项目添加外部终端（自动执行 git status）快捷入口，并在新会话页补齐右侧边栏展开按钮",
+  "description": "在 Antigravity 桌面版中为本机项目添加一键打开外部终端并自动执行 git status 的快捷入口",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "check": "node --check client.js && node --check terminal.mjs && node --check daemon.mjs && node --check manage.mjs",

@@ -68,7 +68,7 @@ async function attach(target, hub) {
     session.scriptId = (await session.send('Page.addScriptToEvaluateOnNewDocument', { source: guardedSource })).identifier;
     await session.send('Runtime.evaluate', { expression: guardedSource });
     sessions.set(target.id, session);
-    log('Attached terminal shortcuts and new-conversation side panel button');
+    log('Attached external terminal shortcuts');
     return session;
   } catch (error) {
     ws.close();
@@ -175,6 +175,6 @@ async function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('Antigravity Terminal 1.0.0 started; local only');
+log('Antigravity Terminal 1.1.0 started; local only');
 const timer = setInterval(tick, 2000);
 await tick();

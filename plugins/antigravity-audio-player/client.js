@@ -1,7 +1,7 @@
 (() => {
   const KEY = '__antigravityAudioPlayerV1';
   const BINDING = '__antigravityAudioPlayerRequestV1';
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const BUILD = '1.0.0-2';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.build === BUILD) return;
@@ -1829,14 +1829,105 @@
 
   // ---- Settings -> General Card Mounting ----
 
+  const GENERAL_SETTINGS_TITLE_RE = /^(general|通用|常规)$/i;
+  const NON_GENERAL_SETTINGS_TITLE_RE = /^(appearance|外观|voice|语音|permissions|权限|account|账号|账户|models|模型|usage|用量|使用量|browser|浏览器|shortcuts|快捷键|automations|自动化|plugins|插件|mcp|privacy|隐私|remote|远程|billing|账单|editor|编辑器|terminal|终端)$/i;
+  const GENERAL_SECTION_HINT_RE = /^(input\s*box|输入框|desktop|桌面|notifications?|通知|startup|启动|updates?|更新|language|语言|advanced(\s+settings)?|高级设置?)$/i;
+  const PLUGIN_SETTINGS_ATTRS = [
+    'data-ag-video-sound-settings',
+    'data-ag-audio-player-settings',
+    'data-ag-cn-title-settings',
+  ];
+
+  function isOwnOrSiblingPluginCard(el) {
+    return Boolean(el && typeof el.hasAttribute === 'function' && PLUGIN_SETTINGS_ATTRS.some(attr => el.hasAttribute(attr)));
+  }
+
+  function isInsidePluginCard(el) {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (isOwnOrSiblingPluginCard(cur)) return true;
+    }
+    return false;
+  }
+
+  function normalizeSettingLabel(el) {
+    return String(el?.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function detectSettingsPageKind(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return 'unknown';
+    let sawGeneral = false;
+    let sawOther = false;
+    for (const node of root.querySelectorAll('[aria-current="page"], [aria-selected="true"], [data-active="true"], [data-state="active"]')) {
+      if (isInsidePluginCard(node)) continue;
+      const text = normalizeSettingLabel(node);
+      if (!text || text.length > 40) continue;
+      if (GENERAL_SETTINGS_TITLE_RE.test(text)) sawGeneral = true;
+      else if (NON_GENERAL_SETTINGS_TITLE_RE.test(text)) sawOther = true;
+    }
+    for (const h of root.querySelectorAll('h1, h2')) {
+      if (isInsidePluginCard(h)) continue;
+      const text = normalizeSettingLabel(h);
+      if (!text || text.length > 40) continue;
+      if (GENERAL_SETTINGS_TITLE_RE.test(text)) sawGeneral = true;
+      else if (NON_GENERAL_SETTINGS_TITLE_RE.test(text)) sawOther = true;
+    }
+    if (sawGeneral) return 'general';
+    if (sawOther) return 'other';
+    return 'unknown';
+  }
+
   function findGeneralSettingsContainer() {
     const modal = document.querySelector?.('[aria-label="Settings"]')
       || document.querySelector?.('.settings-modal-container');
     const root = modal || document;
+    const pageKind = detectSettingsPageKind(root);
+    if (pageKind === 'other') return null;
+
     const perms = root.querySelector?.('#agent-permissions');
     if (perms?.parentElement) {
       return { container: perms.parentElement, anchor: perms };
     }
+    if (!modal) return null;
+
+    let isGeneral = pageKind === 'general';
+    if (!isGeneral) {
+      for (const h of modal.querySelectorAll?.('h3') || []) {
+        if (isInsidePluginCard(h)) continue;
+        if (GENERAL_SECTION_HINT_RE.test(normalizeSettingLabel(h))) {
+          isGeneral = true;
+          break;
+        }
+      }
+    }
+    if (!isGeneral) return null;
+
+    for (const attr of PLUGIN_SETTINGS_ATTRS) {
+      if (attr === SETTINGS_ATTR) continue;
+      const sibling = modal.querySelector?.(`[${attr}]`);
+      if (sibling?.parentElement) {
+        return { container: sibling.parentElement, anchor: sibling };
+      }
+    }
+
+    const nativeSections = [];
+    for (const card of modal.querySelectorAll?.('.agy-card') || []) {
+      if (isInsidePluginCard(card)) continue;
+      const sec = card.parentElement;
+      if (sec?.parentElement) nativeSections.push(sec);
+    }
+    if (nativeSections.length > 0) {
+      const last = nativeSections[nativeSections.length - 1];
+      return { container: last.parentElement, anchor: last };
+    }
+
+    for (const box of modal.querySelectorAll?.('.space-y-6') || []) {
+      if (isInsidePluginCard(box)) continue;
+      const nativeChildren = [...(box.children || [])].filter(ch => !isOwnOrSiblingPluginCard(ch));
+      if (nativeChildren.length > 0) {
+        return { container: box, anchor: nativeChildren[nativeChildren.length - 1] };
+      }
+    }
+
     return null;
   }
 
@@ -2006,19 +2097,24 @@
     let section = target.container.querySelector?.(`[${SETTINGS_ATTR}]`);
     if (!section) {
       section = buildSettingsSection();
-      // Place right after Video Sound card if installed, else after #voice or #agent-permissions.
+      // Place right after Video Sound card if installed, else before CN Title, else after #voice or anchor.
       const videoSoundCard = target.container.querySelector?.('[data-ag-video-sound-settings]');
+      const cnTitleCard = target.container.querySelector?.('[data-ag-cn-title-settings]');
       const voice = target.container.querySelector?.('#voice');
       const voiceSection = voice?.parentElement === target.container
         ? voice
         : (voice?.closest?.('.space-y-2')?.parentElement === target.container ? voice.closest('.space-y-2') : null);
-      const insertAfter = videoSoundCard?.parentElement === target.container
-        ? videoSoundCard
-        : (voiceSection || target.anchor);
-      if (insertAfter && insertAfter.parentElement === target.container && typeof insertAfter.insertAdjacentElement === 'function') {
-        insertAfter.insertAdjacentElement('afterend', section);
+      if (videoSoundCard?.parentElement === target.container && typeof videoSoundCard.insertAdjacentElement === 'function') {
+        videoSoundCard.insertAdjacentElement('afterend', section);
+      } else if (cnTitleCard?.parentElement === target.container && typeof target.container.insertBefore === 'function') {
+        target.container.insertBefore(section, cnTitleCard);
       } else {
-        target.container.append(section);
+        const insertAfter = voiceSection || target.anchor;
+        if (insertAfter && insertAfter.parentElement === target.container && typeof insertAfter.insertAdjacentElement === 'function') {
+          insertAfter.insertAdjacentElement('afterend', section);
+        } else {
+          target.container.append(section);
+        }
       }
     } else {
       updateSettingsSection(section);

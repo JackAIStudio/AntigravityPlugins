@@ -502,6 +502,13 @@ function createFakeDom() {
         if (tagMatch && this.tagName !== tagMatch[1].toUpperCase()) return false;
         const idMatch = clean.match(/#([a-zA-Z0-9_-]+)/);
         if (idMatch && this.getAttribute('id') !== idMatch[1]) return false;
+        const classMatches = [...clean.matchAll(/\.([a-zA-Z0-9_-]+)/g)];
+        if (classMatches.length) {
+          const classes = (this.className || '').split(/\s+/);
+          for (const [, cls] of classMatches) {
+            if (!classes.includes(cls)) return false;
+          }
+        }
         const attrMatches = [...clean.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
         for (const [, attr, val] of attrMatches) {
           if (val === undefined) {
@@ -510,7 +517,7 @@ function createFakeDom() {
             return false;
           }
         }
-        return Boolean(tagMatch || idMatch || attrMatches.length);
+        return Boolean(tagMatch || idMatch || classMatches.length || attrMatches.length);
       });
     }
 
@@ -679,4 +686,69 @@ test('client.js mounts header button, sidebar menu items, Settings card, and cle
   assert.equal(doc.querySelectorAll('[data-ag-cn-title-menu]').length, 0);
   assert.equal(doc.querySelector('[data-ag-cn-title-settings]'), null);
   assert.equal(sandbox.__antigravityCnTitleV1, undefined);
+});
+
+test('client.js mounts Settings card on 2.42+ General page without #agent-permissions and skips Permissions page', () => {
+  const { doc } = createFakeDom();
+  const settingsModal = doc.createElement('div');
+  settingsModal.setAttribute('aria-label', 'Settings');
+  const heading = doc.createElement('h1');
+  heading.textContent = 'General';
+  const space = doc.createElement('div');
+  space.className = 'space-y-6';
+  const nativeSec = doc.createElement('div');
+  nativeSec.className = 'space-y-2';
+  const nativeCard = doc.createElement('div');
+  nativeCard.className = 'agy-card';
+  nativeSec.append(nativeCard);
+  space.append(nativeSec);
+  settingsModal.append(heading, space);
+  doc.body.append(settingsModal);
+
+  const sandbox = {
+    window: null,
+    document: doc,
+    Element: doc.body.constructor,
+    location: { hostname: '127.0.0.1', pathname: '/' },
+    crypto: { randomUUID: () => 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    KeyboardEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.__antigravityCnTitleRequestV1 = () => {};
+
+  const clientCode = fs.readFileSync(path.join(__dirname, 'client.js'), 'utf8');
+  vm.runInNewContext(clientCode, sandbox);
+  const api = sandbox.__antigravityCnTitleV1;
+  api.update({
+    supported: true,
+    config: { mode: 'auto', model: 'gemini-4-hydrogen', thinkingLevel: 'low', updateEveryTurns: 3, keychainAccount: 'jkgiftkey' },
+    keyStatus: { configured: false },
+    busy: [],
+    locked: {},
+  });
+
+  assert.equal(api.inspect().settingsMounted, true);
+  assert.ok(space.querySelector('[data-ag-cn-title-settings]'));
+
+  // Dedicated Permissions screen must not mount CN Title card even if #agent-permissions exists there.
+  heading.textContent = 'Permissions';
+  const perms = doc.createElement('div');
+  perms.setAttribute('id', 'agent-permissions');
+  space.append(perms);
+  api.update({
+    supported: true,
+    config: { mode: 'auto', model: 'gemini-4-hydrogen', thinkingLevel: 'low', updateEveryTurns: 3, keychainAccount: 'jkgiftkey' },
+    keyStatus: { configured: false },
+    busy: [],
+    locked: {},
+  });
+  assert.equal(api.inspect().settingsMounted, false);
+  assert.equal(doc.querySelector('[data-ag-cn-title-settings]'), null);
+  api.remove();
 });

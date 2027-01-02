@@ -1,6 +1,6 @@
 {
   "name": "antigravity-audio-player",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "在 Antigravity 桌面版中为右侧栏音频预览提供切换自动播放（总是自动播放 / 仅切歌续播 / 手动）、记住音量、单曲循环、同进度 A/B 对比、多音频互斥与侧边栏收起自动暂停，支持顶栏快捷浮层与设置页持久配置",

@@ -1,4 +1,4 @@
-Antigravity Video Sound 1.0.1
+Antigravity Video Sound 1.0.2
 
 为 Antigravity 桌面版的右侧栏视频预览（文件与 Artifact 录屏）及聊天内联带控制条视频提供可配置的声音模式：
 - 默认有声（unmuted）：打开视频预览时自动取消静音，告别每次手动点解除静音；

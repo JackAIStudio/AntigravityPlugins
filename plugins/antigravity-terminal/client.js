@@ -1,27 +1,23 @@
 (() => {
   const KEY = '__antigravityTerminalV1';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const BINDING = '__antigravityTerminalRequestV1';
   if (window.top !== window || !['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window[KEY]?.version === VERSION) return;
   window[KEY]?.remove();
 
   const STYLE_ID = 'ag-terminal-global-style-v1';
-  const CONVO_PATH = /^\/c\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/|$)/i;
   const projectMounts = new Map();
   const requests = new Map();
   const cooldowns = new Map();
-  let sidePanelMount = null;
   let lastProjectContext = null;
   let state = { supported: true, message: '' };
   let removed = false;
   let scheduled = 0;
 
   const terminalIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m8 10 3 2.5L8 15M13 15h3.5"/></svg>';
-  const sidePanelIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg>';
 
   const projectButtonCss = ':host{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;color:inherit}*{box-sizing:border-box}button{border:0;margin:0;padding:0;width:24px;height:24px;border-radius:6px;background:transparent;color:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;opacity:.75;transition:background-color .12s,opacity .12s,color .12s}button:hover,button:focus-visible{opacity:1;background:var(--sidebar-secondary,color-mix(in srgb,currentColor 10%,transparent));outline:none}button:focus-visible{box-shadow:0 0 0 2px #729cff88}button:disabled{cursor:default;opacity:.35}svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.loading svg{animation:ag-term-pulse .9s infinite}@keyframes ag-term-pulse{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.loading svg{animation:none}}';
-  const sidePanelButtonCss = ':host{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;color:inherit;-webkit-app-region:no-drag}*{box-sizing:border-box}button{border:0;margin:0;padding:0;width:32px;height:32px;border-radius:8px;background:transparent;color:var(--secondary-foreground,currentColor);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;opacity:.85;transition:background-color .12s,opacity .12s,color .12s;-webkit-app-region:no-drag}button:hover,button:focus-visible{opacity:1;color:var(--foreground,currentColor);background:var(--secondary,color-mix(in srgb,currentColor 8%,transparent));outline:none}button:focus-visible{box-shadow:0 0 0 2px #729cff88}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}';
 
   const globalStyle = document.createElement('style');
   globalStyle.id = STYLE_ID;
@@ -125,7 +121,6 @@
     let brandedProjectId = '';
     let store = null;
     let core = null;
-    let commandsService = null;
     let projectManagementService = null;
 
     for (let i = 0; fiber && i < 500; i++, fiber = fiber.return) {
@@ -145,17 +140,13 @@
         const candidate = p.value?.core || p.services?.core || p.core || null;
         if (candidate && typeof candidate === 'object') core = candidate;
       }
-      if (!commandsService) {
-        const candidate = core?.commandsService || p.value?.commandsService || p.services?.commandsService || p.commandsService || null;
-        if (candidate && typeof candidate.executeCommand === 'function') commandsService = candidate;
-      }
       if (!projectManagementService) {
         const candidate = core?.projectManagementService || p.value?.projectManagementService || p.services?.projectManagementService || p.projectManagementService || null;
         if (candidate && typeof candidate.getProjectStateProvider === 'function') projectManagementService = candidate;
       }
-      if (projectId && brandedProjectId && store && commandsService && projectManagementService) break;
+      if (projectId && brandedProjectId && store && projectManagementService) break;
     }
-    return { projectId, brandedProjectId, store, commandsService, projectManagementService };
+    return { projectId, brandedProjectId, store, projectManagementService };
   }
 
   function resolveProjectInfo(element) {
@@ -344,81 +335,6 @@
     }
   }
 
-  function triggerToggleAuxPane(anchor) {
-    const candidates = [anchor, document.querySelector('.agy-home'), document.querySelector('.agy-shell'), document.body];
-    for (const el of candidates) {
-      if (!el) continue;
-      const { commandsService } = inspectReactTree(el);
-      if (commandsService && typeof commandsService.executeCommand === 'function') {
-        try {
-          commandsService.executeCommand('toggleAuxPane');
-          return true;
-        } catch {}
-      }
-    }
-    try {
-      window.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'b',
-        code: 'KeyB',
-        metaKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-      }));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function syncNewConvoSidePanelButton() {
-    const isNewConvoHome = Boolean(document.querySelector('.agy-home')) && !CONVO_PATH.test(location.pathname);
-    const nativeToggleExists = Boolean(document.querySelector('[data-testid="toggle-aux-sidebar"]'));
-
-    if (!isNewConvoHome || nativeToggleExists) {
-      if (sidePanelMount) {
-        sidePanelMount.host.remove();
-        sidePanelMount = null;
-      }
-      return;
-    }
-
-    const toolbar = document.querySelector('[data-testid="pane-titlebar-toolbar"]');
-    const moreBtn = toolbar?.querySelector('button[aria-label="More actions"]');
-    const container = moreBtn?.parentElement || toolbar?.querySelector('div.flex.items-center.gap-1') || toolbar?.lastElementChild;
-    if (!container) return;
-
-    if (sidePanelMount && sidePanelMount.host.parentElement === container) return;
-    if (sidePanelMount) {
-      sidePanelMount.host.remove();
-      sidePanelMount = null;
-    }
-
-    const host = document.createElement('ag-sidepanel-toggle');
-    const shadow = host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = sidePanelButtonCss;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.innerHTML = sidePanelIcon;
-    button.setAttribute('aria-label', 'Toggle Side Panel');
-    button.title = '展开右侧边栏 (⌘⇧B)';
-    shadow.append(style, button);
-
-    button.addEventListener('pointerdown', e => e.stopPropagation());
-    button.addEventListener('click', event => {
-      if (!event.isTrusted || removed) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const ok = triggerToggleAuxPane(container);
-      if (!ok) showNotice('未能触发侧边栏展开，可按 ⌘⇧B 或 ⌘J 打开。');
-      setTimeout(scan, 120);
-    });
-
-    container.append(host);
-    sidePanelMount = { host, button };
-  }
-
   function rememberProjectTrigger(event) {
     if (removed) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -444,7 +360,6 @@
       mountProjectButton(btn);
     }
     mountMenuItems();
-    syncNewConvoSidePanelButton();
   }
 
   function schedule() {
@@ -468,7 +383,6 @@
       scan();
       return {
         projectButtons: projectMounts.size,
-        sidePanelButton: Boolean(sidePanelMount?.host?.isConnected),
       };
     },
     takeRequest(id) {
@@ -498,7 +412,6 @@
       document.removeEventListener('contextmenu', rememberProjectTrigger, true);
       for (const m of projectMounts.values()) m.host.remove();
       projectMounts.clear();
-      if (sidePanelMount) { sidePanelMount.host.remove(); sidePanelMount = null; }
       for (const el of document.querySelectorAll('[data-ag-terminal-menu="1"]')) el.remove();
       globalStyle.remove();
       noticeHost.remove();

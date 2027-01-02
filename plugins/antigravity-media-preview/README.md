@@ -1,12 +1,14 @@
 # Antigravity Media Preview
 
-解决 Antigravity 桌面版右侧栏 `File Viewer` 打开超过 **20MB** 的本地媒体文件时报错（`File exceeds the 20MB display limit`）以及原生白名单不支持 `.mov / .mkv / .heic / .tiff / .aiff` 等常见媒体格式的问题，提供基于本机 `127.0.0.1` HTTP Range 分片流媒体的通用预览体验（视频 / 音频 / 图片 / PDF），并支持按需生成兼容预览代理缓存（绝不修改原文件）。
+解决 Antigravity 桌面版右侧栏 `File Viewer` 打开超出原生展示体积上限（如音视频超过 `200MB`、图片与 PDF 超过 `20MB`）或原生白名单不支持的 `.mov / .mkv / .heic / .tiff / .aiff` 等常见本地媒体文件时报错的问题，提供基于本机 `127.0.0.1` HTTP Range 分片流媒体的通用预览体验（视频 / 音频 / 图片 / PDF），并支持按需生成兼容预览代理缓存（绝不修改原文件）。
 
-当前版本 **1.0.0**，面向 macOS、Node.js 24+ 和 Antigravity App **2.32.0+**（已在 **2.37.0** 实测验证）。这是纯本地运行时界面增强，不修改客户端安装包。
+当前版本 **1.0.0**，面向 macOS、Node.js 24+ 和 Antigravity App **2.32.0+**（已验证 **2.37.0**、**2.43.1**）。这是纯本地运行时界面增强，不修改客户端安装包。
+
+> 注：Antigravity `2.33.0+` 已将原生常规音视频预览上限提升至 `200MB`，`2.42.0+` 已原生支持图片双指缩放平移。本插件仅在原生明确报超限或 `Preview is not available for this file type.` 时自动接管（如超 200MB 大视频、达芬奇 `.mov` / `.mkv` / ProRes 兼容代理、超 20MB 大图与大 PDF、`.heic` / `.tiff` / `.aiff`），绝不干扰原生正常预览。
 
 ## 功能
 
-1. **四大类大媒体流式预览，彻底告别 20MB 内存上限**：
+1. **四大类大媒体与非原生格式流式预览**：
    - **大视频 & 后期成片（Video）**：支持 `.mp4 / .mov / .m4v / .webm / .ogv / .3gp` 通过本机 HTTP `206 Partial Content` 分片直通秒播（包括达芬奇导出的 `>100MB` 10-bit HEVC + 24-bit LPCM `.mov`，实测 ~120ms 首帧秒开、任意拖动进度条零卡顿）；同时支持 `.mkv / .avi / .flv / .wmv / .ts / .mts / .m2ts` 与 ProRes 等非原生编码自动生成兼容 MP4 代理播放。
    - **大音频母带（Audio）**：支持超过 20MB 的 `.wav / .mp3 / .m4a / .aac / .ogg / .opus / .flac` 流式直通播放，以及 `.aiff / .aif / .caf / .wma / .amr` 自动转为 AAC 轻量代理播放。
    - **超大图与 Mac 原生图片（Image）**：支持超过 20MB 的 `.png / .jpg / .webp / .gif / .avif / .bmp / .svg` 直接流式展示，以及 `.heic / .heif / .tif / .tiff` 借助 macOS 原生 `/usr/bin/sips` 极速转 PNG 预览；内置参考 VS Code Media Preview 风格的**滚轮缩放（10%–800%）、双击切换适应 / 1:1、放大拖拽平移、不失真独立透明棋盘格/深浅色底色切换**与像素尺寸显示。

@@ -1,4 +1,4 @@
-Antigravity Audio Player 1.0.0
+Antigravity Audio Player 1.0.1
 
 为 Antigravity 桌面版的右侧栏音频预览（同时兼容原生音频与 Antigravity Media Preview 流式/代理大音频）提供流畅的切换试听与播放控制：
 - 三档自动播放策略：总是自动播放（默认，点开或切换音频直接播）/ 仅切歌续播（上一首正在播放时切歌自动续播）/ 手动播放；

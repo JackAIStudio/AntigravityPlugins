@@ -857,3 +857,48 @@ test('client.js suppresses hidden video mounted when switching back to a convers
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('client.js mounts on 2.42+ General Settings without #agent-permissions and skips dedicated Permissions screen', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vs-242-'));
+  const store = new VideoSoundStore(path.join(tmpDir, 'config.json'));
+  const dom = createFakeDom();
+  const { doc } = dom;
+
+  try {
+    const modal = doc.createElement('div');
+    modal.setAttribute('aria-label', 'Settings');
+    const heading = doc.createElement('h1');
+    heading.textContent = 'General';
+    const space = doc.createElement('div');
+    space.className = 'space-y-6';
+    const nativeSec = doc.createElement('div');
+    nativeSec.className = 'space-y-2';
+    const nativeH3 = doc.createElement('h3');
+    nativeH3.textContent = 'Input Box';
+    const nativeCard = doc.createElement('div');
+    nativeCard.className = 'agy-card';
+    nativeSec.append(nativeH3, nativeCard);
+    space.append(nativeSec);
+    modal.append(heading, space);
+    doc.body.append(modal);
+
+    const { api } = mountClientWithStore(dom, store);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(api.inspect().settingsMounted, true);
+    assert.ok(space.querySelector('[data-ag-video-sound-settings]'));
+
+    // Switching to dedicated Permissions screen (even with #agent-permissions) unmounts the card.
+    heading.textContent = 'Permissions';
+    const perms = doc.createElement('div');
+    perms.id = 'agent-permissions';
+    space.append(perms);
+    dom.triggerMutation([{ type: 'childList', addedNodes: [perms], removedNodes: [] }]);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(api.inspect().settingsMounted, false);
+    assert.equal(doc.querySelector('[data-ag-video-sound-settings]'), null);
+
+    api.remove();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

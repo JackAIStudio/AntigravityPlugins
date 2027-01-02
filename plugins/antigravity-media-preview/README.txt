@@ -1,6 +1,6 @@
 Antigravity Media Preview 1.0.0
 
-在 Antigravity 桌面版右侧栏中为超过 20MB 限制或原生不支持的本机媒体文件（大视频 / MOV / MKV / 大音频 / 大图 / HEIC / 大 PDF）提供本机流式 Range 预览与按需兼容代理。
+在 Antigravity 桌面版右侧栏中为超出原生展示体积上限（如 >200MB 大视频、>20MB 大图/大 PDF）或原生不支持格式的本机媒体文件（MOV / MKV / ProRes / HEIC / TIFF / AIFF）提供本机流式 Range 预览与按需兼容代理。
 
 常用命令（在源码目录执行）：
 - npm run check

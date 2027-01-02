@@ -309,6 +309,6 @@ process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
 const ks = keychain.status();
-log(`Antigravity CN Title 1.0.0 started (mode=${configStore.config.mode}, model=${configStore.config.model}, thinking=${configStore.config.thinkingLevel}, key=${ks.configured ? `${ks.source}:${ks.masked}` : 'unset'})`);
+log(`Antigravity CN Title 1.0.1 started (mode=${configStore.config.mode}, model=${configStore.config.model}, thinking=${configStore.config.thinkingLevel}, key=${ks.configured ? `${ks.source}:${ks.masked}` : 'unset'})`);
 const timer = setInterval(tick, 1500);
 await tick();

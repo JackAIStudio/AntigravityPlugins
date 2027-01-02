@@ -1,4 +1,4 @@
-Antigravity CN Title 1.0.0
+Antigravity CN Title 1.0.1
 ===========================
 
 自动将 Antigravity 左侧边栏默认生成的英文会话标题概括为简体中文（保留专业英文术语），

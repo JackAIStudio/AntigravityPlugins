@@ -1,14 +1,15 @@
 # Antigravity Terminal
 
-在 Antigravity 桌面版中为本机项目添加一键打开外部终端（默认自动执行 `git status`）的快捷入口，并在 **New Conversation** 页面右上角补齐原生右侧边栏展开按钮。
+在 Antigravity 桌面版中为本机项目添加一键打开外部终端（默认自动执行 `git status`）的快捷入口。
 
-当前版本 **1.0.0**，面向 macOS、Node.js 24+ 和 Antigravity App **2.32.0+**。这是本地运行时界面增强，不修改客户端安装包。
+当前版本 **1.1.0**，面向 macOS、Node.js 24+ 和 Antigravity App **2.32.0+**（已验证 **2.43.1**）。这是本地运行时界面增强，不修改客户端安装包。
+
+> 注：早期 `1.0.0` 内置的「New Conversation 页面补齐右侧边栏展开按钮」功能已由 Antigravity `2.41.1+` 原生提供，已在 `1.1.0` 中移除以保持插件精简。
 
 ## 功能
 
 1. **项目行悬停快捷按钮（`>_`）**：鼠标悬停在左侧项目列表的本机项目行上时，在 `⋮` 左侧显示终端图标，点击直接拉起外部 `Terminal.app`、进入项目根目录并执行 `git status`（非 Git 目录仅 `cd` 不报错），随后停留在交互式登录 `zsh`。
 2. **项目菜单项（`Open in Terminal`）**：在项目 `⋮` 下拉菜单及 DOM 右键菜单的 `Reveal in Finder` 下方插入 `Open in Terminal`。纯云端无本机目录的项目自动隐藏该入口。
-3. **New Conversation 页面右侧边栏展开按钮**：在新建会话空白页右上角补齐 `Toggle Side Panel` 图标，点击后直接调用客户端原生 `toggleAuxPane` 命令展开侧边栏；侧边栏打开、原生按钮出现后自动隐藏避免重复。
 
 ## 使用与安装
 
@@ -56,7 +57,7 @@ npm run uninstall:local
 
 | 文件 | 作用 |
 | --- | --- |
-| `client.js` | 项目悬停 `>_` 按钮、`⋮`/右键菜单 `Open in Terminal`、新会话页侧边栏展开按钮 |
+| `client.js` | 项目悬停 `>_` 按钮、`⋮`/右键菜单 `Open in Terminal` |
 | `terminal.mjs` | 本地目录校验、一次性 `.command` 脚本生成、终端启动与过期脚本清理 |
 | `daemon.mjs` | 本机窗口发现、CDP 注入与点击请求转发 |
 | `manage.mjs` | 本地安装与 LaunchAgent 服务管理 |
